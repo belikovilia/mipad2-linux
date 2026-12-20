@@ -60,11 +60,8 @@ def get_touch_ids() -> list[str]:
         dev_id = dev_id.strip()
         if not dev_id:
             continue
-        name = subprocess.check_output(["xinput", "list", "--name-only", dev_id], text=True).strip()
         props = subprocess.check_output(["xinput", "list-props", dev_id], text=True)
-        if "libinput Calibration Matrix (" in props or re.search(
-            r"FTSC|FocalTech|ft5|touchscreen|ATML1000", name, re.I
-        ):
+        if "libinput Calibration Matrix (" in props:
             ids.append(dev_id)
     return ids
 
