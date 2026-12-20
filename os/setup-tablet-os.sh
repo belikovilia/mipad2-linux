@@ -128,6 +128,29 @@ sudo chown -R "${TARGET_USER}:${TARGET_USER}" "$TARGET_HOME/Desktop"
 if [ -n "${DISPLAY:-}" ]; then
     /usr/local/bin/latte-rotate sync || true
     xdg-mime default org.xfce.mousepad.desktop text/plain 2>/dev/null || true
+    gsettings set org.gnome.desktop.interface toolkit-accessibility true 2>/dev/null || true
+    gsettings set org.onboard layout "$ONBOARD_LAYOUT_DIR/Latte.onboard" 2>/dev/null || true
+    gsettings set org.onboard theme "Nightshade" 2>/dev/null || true
+    gsettings set org.onboard start-minimized true 2>/dev/null || true
+    gsettings set org.onboard.auto-show enabled true 2>/dev/null || true
+    gsettings set org.onboard.auto-show hide-on-key-press false 2>/dev/null || true
+    gsettings set org.onboard.auto-show keyboard-device-detection-enabled true 2>/dev/null || true
+    gsettings set org.onboard.auto-show tablet-mode-detection-enabled false 2>/dev/null || true
+    gsettings set org.onboard.auto-show reposition-method-floating "prevent-occlusion" 2>/dev/null || true
+    gsettings set org.onboard.window docking-enabled false 2>/dev/null || true
+    gsettings set org.onboard.window force-to-top true 2>/dev/null || true
+    gsettings set org.onboard.window.landscape width 1760 2>/dev/null || true
+    gsettings set org.onboard.window.landscape height 540 2>/dev/null || true
+    gsettings set org.onboard.window.landscape x 144 2>/dev/null || true
+    gsettings set org.onboard.window.landscape y 960 2>/dev/null || true
+    gsettings set org.onboard.window.portrait width 1440 2>/dev/null || true
+    gsettings set org.onboard.window.portrait height 540 2>/dev/null || true
+    gsettings set org.onboard.window.portrait x 48 2>/dev/null || true
+    gsettings set org.onboard.window.portrait y 1460 2>/dev/null || true
+    gsettings set org.onboard.keyboard touch-feedback-enabled true 2>/dev/null || true
+    gsettings set org.onboard.keyboard show-secondary-labels true 2>/dev/null || true
+    gsettings set org.onboard.keyboard touch-input "single" 2>/dev/null || true
+    gsettings set org.onboard.keyboard default-key-action "single-stroke" 2>/dev/null || true
 fi
 
 echo "==> Done. Reboot or run 'latte-panel' to apply orientation & touch sync."
