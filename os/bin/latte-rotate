@@ -18,12 +18,13 @@ from pathlib import Path
 CONFIG_DIR = Path.home() / ".config" / "latte-rotate"
 LOCK_FILE = CONFIG_DIR / "lock"
 
-# iio-sensor-proxy orientation -> xrandr rotation for Mi Pad 2 (native panel is portrait 1536x2048)
+# iio-sensor-proxy orientation -> xrandr rotation for Mi Pad 2
+# Verified live: right-up corresponds to standard landscape (xrandr right).
 SENSOR_TO_XRANDR = {
-    "normal": "right",       # landscape (camera/bezel top)
-    "bottom-up": "left",     # inverted landscape
-    "left-up": "normal",     # portrait
-    "right-up": "inverted",  # inverted portrait
+    "right-up": "right",     # landscape (camera/bezel top)
+    "left-up": "left",       # inverted landscape
+    "normal": "normal",      # portrait
+    "bottom-up": "inverted", # inverted portrait
 }
 
 ROTATION_ORDER = ["right", "normal", "left", "inverted"]

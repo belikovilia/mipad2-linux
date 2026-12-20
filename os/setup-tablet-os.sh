@@ -17,16 +17,32 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     pavucontrol alsa-utils \
     iio-sensor-proxy \
     i965-va-driver vainfo \
-    curl git efibootmgr zram-tools
+    at-spi2-core gir1.2-atspi-2.0 libatk-adaptor onboard-data \
+    thermald curl git efibootmgr zram-tools
 
 echo "==> Installing capacitive bezel buttons hwdb (Menu / Home / Back)..."
 sudo install -Dm644 "$REPO_ROOT/firmware/udev/60-keyboard.hwdb" /etc/udev/hwdb.d/60-keyboard.hwdb
 sudo systemd-hwdb update
-sudo udevadm trigger
+sudo udevadm trigger --subsystem-match=input
 
-echo "==> Configuring Intel ANV video decode/encode environment & ALSA rt5659 module..."
+echo "==> Configuring SensorProxy polkit rule..."
+sudo mkdir -p /etc/polkit-1/rules.d
+sudo tee /etc/polkit-1/rules.d/50-latte-sensor.rules >/dev/null <<'EOF'
+polkit.addRule(function(action, subject) {
+    if (action.id == "net.hadess.SensorProxy.claim-sensor" &&
+        (subject.user == "tablet" || subject.isInGroup("video"))) {
+        return polkit.Result.YES;
+    }
+});
+EOF
+sudo systemctl restart polkit || true
+
+echo "==> Configuring Intel ANV video decode/encode, accessibility, and ALSA rt5659..."
 if ! grep -q '^ANV_DEBUG=' /etc/environment 2>/dev/null; then
     echo 'ANV_DEBUG=video-decode,video-encode' | sudo tee -a /etc/environment >/dev/null
+fi
+if ! grep -q '^GTK_MODULES=' /etc/environment 2>/dev/null; then
+    printf 'GTK_MODULES=gail:atk-bridge\nQT_ACCESSIBILITY=1\nQT_LINUX_ACCESSIBILITY_ALWAYS_ON=1\n' | sudo tee -a /etc/environment >/dev/null
 fi
 sudo mkdir -p /etc/modules-load.d
 echo 'snd_soc_rt5659' | sudo tee /etc/modules-load.d/xiaomi-latte.conf >/dev/null
@@ -49,7 +65,32 @@ sudo install -Dm755 "$REPO_ROOT/os/usb-gadget/latte-usb" /usr/local/sbin/latte-u
 sudo install -Dm644 "$REPO_ROOT/os/power/latte-battery.service" /etc/systemd/system/latte-battery.service
 sudo install -Dm644 "$REPO_ROOT/os/usb-gadget/latte-usb.service" /etc/systemd/system/latte-usb.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now iio-sensor-proxy latte-battery
+sudo systemctl enable --now iio-sensor-proxy latte-battery thermald
+
+echo "==> Configuring Onboard screen keyboard (auto-show + RU/EN + external keyboard detection)..."
+sudo tee /etc/xdg/autostart/latte-onboard.desktop >/dev/null <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Onboard
+Exec=onboard --startup-delay=2.0
+Icon=onboard
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true
+EOF
+
+ONBOARD_LAYOUT_DIR="$TARGET_HOME/.local/share/onboard/layouts"
+mkdir -p "$ONBOARD_LAYOUT_DIR"
+cp /usr/share/onboard/layouts/Small-*.svg "$ONBOARD_LAYOUT_DIR/"
+python3 - "$ONBOARD_LAYOUT_DIR/Latte.onboard" <<'PY'
+import sys
+from pathlib import Path
+src = Path("/usr/share/onboard/layouts/Small.onboard").read_text()
+old = '<key group="bottomrow" id="LWIN"/>'
+new = '<key group="bottomrow" id="LWIN" keysym="0xfe08" label="RU/EN" tooltip="Смена языка (RU/EN)"/>'
+assert old in src
+Path(sys.argv[1]).write_text(src.replace(old, new, 1))
+PY
+chown -R "${TARGET_USER}:${TARGET_USER}" "$TARGET_HOME/.local"
 
 echo "==> Installing desktop shortcuts..."
 for dest in /usr/share/applications "$TARGET_HOME/Desktop"; do
@@ -58,5 +99,10 @@ for dest in /usr/share/applications "$TARGET_HOME/Desktop"; do
     sudo install -Dm755 "$REPO_ROOT/os/desktop/latte-bios.desktop" "$dest/latte-bios.desktop"
 done
 sudo chown -R "${TARGET_USER}:${TARGET_USER}" "$TARGET_HOME/Desktop"
+
+if [ -n "${DISPLAY:-}" ]; then
+    /usr/local/bin/latte-rotate sync || true
+    xdg-mime default org.xfce.mousepad.desktop text/plain 2>/dev/null || true
+fi
 
 echo "==> Done. Reboot or run 'latte-panel' to apply orientation & touch sync."
