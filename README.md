@@ -6,7 +6,7 @@
 - [`kernel/`](kernel/README.md) — бинарный патчер `DSDT.aml` (`FTSC0001` тачскрин + `PCI0.URT1` Bluetooth), initramfs-скрипт, `grub.cfg` (с `mitigations=off`, `usbcore.autosuspend=-1`, `fwsetup` для входа в BIOS) и воспроизводимая сборка standalone `LATTE72.EFI`.
 - [`firmware/`](firmware/README.md) — ALSA UCM2 профили для кодека **RT5659** и двух усилителей **TFA9890**, а также `60-keyboard.hwdb` для нижних сенсорных кнопок (`Menu / Home / Back`).
 - [`os/`](os/README.md) — скрипт превращения минимальной сборки Ubuntu 24.04 в удобную планшетную ОС:
-  - десктоп-утилиты (`mousepad`, `nano`, `ristretto`, `engrampa`, `pavucontrol`, `libva-intel-driver` + `ANV_DEBUG`);
+  - десктоп-утилиты (`mousepad`, `nano`, `ristretto`, `engrampa`, `pavucontrol`, `i965-va-driver` + `ANV_DEBUG`);
   - **`latte-rotate`** — автоповорот экрана (`iio-sensor-proxy`) и ручной переключатель с автоматической перепривязкой тачскрина (`xinput map-to-output`);
   - **`latte-battery` / `latte-power`** — телеметрия и виджет контроллеров `bq25890` + `bq27520`;
   - **`latte-home`** — лёгкая GTK3/WebKit2-панель для Home Assistant (привязка к 1 ядру CPU, защита от просадки напряжения);

@@ -6,7 +6,7 @@
 1. **Полноценные десктоп-утилиты под 2 ГБ ОЗУ:**
    `mousepad`, `nano`, `ristretto`, `engrampa`, `xfce4-screenshooter`, `xfce4-taskmanager`, `pavucontrol`, `zram-tools`.
 2. **Аппаратное декодирование видео:**
-   `libva-intel-driver` + `ANV_DEBUG=video-decode,video-encode` в `/etc/environment`.
+   `i965-va-driver` + `ANV_DEBUG=video-decode,video-encode` в `/etc/environment`.
 3. **Автоповорот и синхронизация тачскрина (`latte-rotate` + `iio-sensor-proxy`):**
    При повороте экрана `DSI-1` через `xrandr` автоматически пересчитывает `xinput map-to-output` для сенсора `FTSC0001:00 2808:509C` и поддерживает блокировку ориентации из меню или панели Xfce.
 4. **Нижние емкостные кнопки (`60-keyboard.hwdb`):**

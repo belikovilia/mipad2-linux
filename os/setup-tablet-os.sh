@@ -16,7 +16,7 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     xfce4-screenshooter xfce4-taskmanager \
     pavucontrol alsa-utils \
     iio-sensor-proxy \
-    libva-intel-driver vainfo \
+    i965-va-driver vainfo \
     curl git efibootmgr zram-tools
 
 echo "==> Installing capacitive bezel buttons hwdb (Menu / Home / Back)..."

@@ -11,7 +11,7 @@
 | Bluetooth (`BCM4356A2`) | ✅ | Требует `BCM4356A2.hcd` + патч `PCIO.URT1 -> PCI0.URT1` в DSDT |
 | Звук (`RT5659` + 2× `TFA9890`) | ✅ | Работает на ядре `7.2.0` + `firmware/alsa-ucm2/` |
 | Датчики (`accel_3d`, `als`, `gyro`) | ✅ | `iio-sensor-proxy` + `latte-rotate` |
-| Видеоускорение VA-API | ✅ | `libva-intel-driver` + `ANV_DEBUG=video-decode,video-encode` |
+| Видеоускорение VA-API | ✅ | `i965-va-driver` + `ANV_DEBUG=video-decode,video-encode` |
 | Камеры (`T4KA3` / `OV5693`) | ⚠️ | Драйверы в 7.2+, требуют `shisp_2401a0_v21.bin` и настройки AtomISP |
 
 ## Почему USB-C PD-хабы (Baseus 8-in-1 и аналоги) не заряжают Mi Pad 2
