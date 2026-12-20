@@ -2,7 +2,7 @@
 set -eu
 
 output=$(xrandr | awk '/ connected/ {print $1; exit}')
-if [ -n "$output" ]; then
+if [ -n "$output" ] && ! systemctl --user is-active --quiet latte-rotate.service; then
     # Default to landscape if panel booted in portrait (1536x2048)
     if xrandr | grep -q ' connected .*1536x2048+'; then
         xrandr --output "$output" --rotate right
@@ -19,7 +19,4 @@ xfconf-query -c xsettings -p /Xft/DPI -s 175 2>/dev/null || \
     xfconf-query -c xsettings -p /Xft/DPI -n -t int -s 175 2>/dev/null || true
 setxkbmap -layout us,ru -option grp:alt_shift_toggle 2>/dev/null || true
 
-if command -v latte-rotate >/dev/null 2>&1; then
-    pgrep -u "$(id -u)" -f 'latte-rotate daemon' >/dev/null 2>&1 || \
-        nohup latte-rotate daemon >/dev/null 2>&1 &
-fi
+systemctl --user start latte-rotate.service 2>/dev/null || true

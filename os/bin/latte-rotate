@@ -48,9 +48,10 @@ def get_current_rotation(output: str) -> str:
     out = subprocess.check_output(["xrandr", "--query"], text=True)
     for line in out.splitlines():
         if line.startswith(f"{output} connected"):
-            m = re.search(r"\b(normal|left|right|inverted)\b\s+\(", line)
-            if m:
-                return m.group(1)
+            geometry = line.partition("(")[0].split()
+            if geometry[-1] in ROTATION_ORDER:
+                return geometry[-1]
+            return "normal"
     return "right"
 
 
@@ -91,6 +92,16 @@ def set_lock(val: str | None) -> None:
         LOCK_FILE.write_text(val + "\n")
 
 
+def enable_auto() -> None:
+    set_lock(None)
+    subprocess.run(["systemctl", "--user", "restart", "latte-rotate.service"], check=True)
+
+
+def sensor_rotation(line: str) -> str | None:
+    match = re.search(r"(?:Accelerometer orientation changed:|Has accelerometer \(orientation:)\s*([a-z-]+)", line)
+    return SENSOR_TO_XRANDR.get(match.group(1)) if match else None
+
+
 def run_daemon() -> None:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     locked = read_lock()
@@ -101,6 +112,7 @@ def run_daemon() -> None:
         try:
             proc = subprocess.Popen(
                 ["monitor-sensor", "--accel"],
+                env={**os.environ, "LC_ALL": "C"},
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 text=True,
@@ -108,15 +120,13 @@ def run_daemon() -> None:
             )
             assert proc.stdout is not None
             for line in proc.stdout:
-                m = re.search(r"Accelerometer orientation changed:\s*([a-z-]+)", line)
-                if not m:
-                    continue
+                rot = sensor_rotation(line)
                 if read_lock():
                     continue
-                rot = SENSOR_TO_XRANDR.get(m.group(1))
-                if rot and rot != get_current_rotation(get_output()):
+                if rot:
                     apply_rotation(rot)
             proc.wait()
+            time.sleep(3)
         except FileNotFoundError:
             # iio-sensor-proxy not installed; keep sleeping cleanly
             time.sleep(30)
@@ -148,7 +158,7 @@ def open_menu() -> None:
 
     auto_btn = Gtk.Button(label="↻ Автоповорот (по датчику)")
     auto_btn.set_size_request(360, 64)
-    auto_btn.connect("clicked", lambda *_: (set_lock(None), w.destroy()))
+    auto_btn.connect("clicked", lambda *_: (enable_auto(), w.destroy()))
     box.add(auto_btn)
 
     for rot in ROTATION_ORDER:
@@ -175,7 +185,7 @@ def main() -> None:
         set_lock(nxt)
         apply_rotation(nxt)
     elif cmd == "auto":
-        set_lock(None)
+        enable_auto()
     elif cmd == "set" and len(sys.argv) == 3:
         set_lock(sys.argv[2])
         apply_rotation(sys.argv[2])

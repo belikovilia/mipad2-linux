@@ -17,7 +17,7 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     pavucontrol alsa-utils \
     iio-sensor-proxy \
     i965-va-driver vainfo \
-    at-spi2-core gir1.2-atspi-2.0 libatk-adaptor onboard-data \
+    at-spi2-core gir1.2-atspi-2.0 libatk-adaptor onboard onboard-data \
     thermald curl git efibootmgr zram-tools
 
 echo "==> Installing capacitive bezel buttons hwdb (Menu / Home / Back)..."
@@ -101,11 +101,14 @@ cat > "$TARGET_HOME/.config/systemd/user/latte-onboard.service" <<'EOF'
 [Unit]
 Description=Onboard on-screen keyboard
 After=graphical-session.target
+StartLimitIntervalSec=60
+StartLimitBurst=4
 
 [Service]
 Environment=DISPLAY=:0
 Environment=XAUTHORITY=%h/.Xauthority
 Environment=GTK_MODULES=gail:atk-bridge
+Environment=GDK_CORE_DEVICE_EVENTS=1
 Environment=QT_ACCESSIBILITY=1
 Environment=QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
 ExecStart=/usr/bin/onboard
@@ -125,7 +128,7 @@ for dest in /usr/share/applications "$TARGET_HOME/Desktop"; do
 done
 sudo chown -R "${TARGET_USER}:${TARGET_USER}" "$TARGET_HOME/Desktop"
 
-if [ -n "${DISPLAY:-}" ]; then
+if [ -n "${DISPLAY:-}" ] && [ "$(id -un)" = "$TARGET_USER" ]; then
     /usr/local/bin/latte-rotate sync || true
     xdg-mime default org.xfce.mousepad.desktop text/plain 2>/dev/null || true
     gsettings set org.gnome.desktop.interface toolkit-accessibility true 2>/dev/null || true
@@ -150,7 +153,12 @@ if [ -n "${DISPLAY:-}" ]; then
     gsettings set org.onboard.keyboard touch-feedback-enabled true 2>/dev/null || true
     gsettings set org.onboard.keyboard show-secondary-labels true 2>/dev/null || true
     gsettings set org.onboard.keyboard touch-input "single" 2>/dev/null || true
+    gsettings set org.onboard.keyboard input-event-source GTK
     gsettings set org.onboard.keyboard default-key-action "single-stroke" 2>/dev/null || true
+    systemctl --user daemon-reload
+    systemctl --user enable --now latte-rotate.service latte-onboard.service
+else
+    echo "Run setup as $TARGET_USER inside Xfce to apply keyboard settings and enable user services."
 fi
 
 echo "==> Done. Reboot or run 'latte-panel' to apply orientation & touch sync."
