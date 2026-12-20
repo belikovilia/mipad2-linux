@@ -14,6 +14,7 @@ sudo apt-get update
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     mousepad nano ristretto engrampa unzip \
     xfce4-screenshooter xfce4-taskmanager \
+    xfce4-genmon-plugin python3-dbus python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 \
     pavucontrol alsa-utils \
     iio-sensor-proxy \
     i965-va-driver vainfo \
@@ -59,6 +60,9 @@ sudo install -Dm755 "$REPO_ROOT/os/bin/latte-light" /usr/local/bin/latte-light
 sudo install -Dm755 "$REPO_ROOT/os/bin/latte-touch" /usr/local/bin/latte-touch
 sudo install -Dm755 "$REPO_ROOT/os/bin/latte-usb-mode" /usr/local/bin/latte-usb-mode
 sudo install -Dm755 "$REPO_ROOT/os/bin/latte-home" /usr/local/bin/latte-home
+sudo install -Dm644 "$REPO_ROOT/os/bin/latte-sidebar.js" /usr/local/bin/latte-sidebar.js
+sudo install -Dm755 "$REPO_ROOT/os/bin/latte-keyboard" /usr/local/bin/latte-keyboard
+sudo install -Dm755 "$REPO_ROOT/os/bin/latte-panel-keys" /usr/local/bin/latte-panel-keys
 sudo install -Dm755 "$REPO_ROOT/os/power/monitor.py" /usr/local/bin/latte-battery
 sudo install -Dm755 "$REPO_ROOT/os/power/widget.py" /usr/local/bin/latte-power
 sudo install -Dm755 "$REPO_ROOT/os/usb-gadget/latte-usb" /usr/local/sbin/latte-usb
@@ -68,7 +72,7 @@ sudo install -Dm644 "$REPO_ROOT/os/usb-gadget/latte-usb.service" /etc/systemd/sy
 sudo systemctl daemon-reload
 sudo systemctl enable --now iio-sensor-proxy latte-battery thermald
 
-echo "==> Configuring Onboard screen keyboard (auto-show + RU/EN + external keyboard detection)..."
+echo "==> Configuring Onboard screen keyboard (panel controls + RU/EN)..."
 ONBOARD_LAYOUT_DIR="$TARGET_HOME/.local/share/onboard/layouts"
 mkdir -p "$ONBOARD_LAYOUT_DIR"
 cp /usr/share/onboard/layouts/Small-*.svg "$ONBOARD_LAYOUT_DIR/"
@@ -138,12 +142,13 @@ if [ -n "${DISPLAY:-}" ] && [ "$(id -un)" = "$TARGET_USER" ]; then
     gsettings set org.onboard layout "$ONBOARD_LAYOUT_DIR/Latte.onboard" 2>/dev/null || true
     gsettings set org.onboard theme "Nightshade" 2>/dev/null || true
     gsettings set org.onboard start-minimized true 2>/dev/null || true
-    gsettings set org.onboard.auto-show enabled true 2>/dev/null || true
+    /usr/local/bin/latte-panel-keys
+    gsettings set org.onboard show-status-icon false
     gsettings set org.onboard.auto-show hide-on-key-press false 2>/dev/null || true
     gsettings set org.onboard.auto-show keyboard-device-detection-enabled true 2>/dev/null || true
     gsettings set org.onboard.auto-show tablet-mode-detection-enabled false 2>/dev/null || true
     gsettings set org.onboard.auto-show reposition-method-floating "prevent-occlusion" 2>/dev/null || true
-    gsettings set org.onboard.window docking-enabled false 2>/dev/null || true
+    /usr/local/bin/latte-keyboard setup
     gsettings set org.onboard.window force-to-top true 2>/dev/null || true
     gsettings set org.onboard.window.landscape width 1760 2>/dev/null || true
     gsettings set org.onboard.window.landscape height 540 2>/dev/null || true
@@ -162,6 +167,7 @@ if [ -n "${DISPLAY:-}" ] && [ "$(id -un)" = "$TARGET_USER" ]; then
     gsettings set org.onboard.keyboard default-key-action "delayed-stroke"
     systemctl --user daemon-reload
     systemctl --user enable --now latte-rotate.service latte-onboard.service
+    xfce4-panel -r
 else
     echo "Run setup as $TARGET_USER inside Xfce to apply keyboard settings and enable user services."
 fi

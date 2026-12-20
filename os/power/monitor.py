@@ -52,9 +52,12 @@ def usb_input():
             if not line.startswith(f"{index:02x}: ".encode()):
                 raise ValueError()
             return int(line[4:],16)
-        status, adc = reg(11), reg(17)
+        status, adc, dpm, control = reg(11), reg(17), reg(19), reg(2)
         ports = ["USB", "USB SDP", "USB CDP", "USB DCP", "MaxCharge", "USB", "USB", "OTG"]
-        return ports[status >> 5], (26+(adc & 127))/10 if adc & 128 else None
+        return dict(port=ports[status >> 5],
+                    vbus=(26+(adc & 127))/10 if adc & 128 else None,
+                    ico_limit=100+(dpm & 63)*50 if control & 16 else None,
+                    current_limited=bool(dpm & 64), voltage_limited=bool(dpm & 128))
 
 
 def sample():
@@ -68,7 +71,7 @@ def sample():
              port=port or "USB · тип не определён", pct=None, mv=None, ma=None)
     if online == "1":
         try:
-            s["port"], s["vbus"] = usb_input()
+            s.update(usb_input())
         except (OSError, ValueError):
             pass
     try:
@@ -103,7 +106,7 @@ def estimate(db, s, boot):
     if valid:
         if s["online"] == "1":
             top = (s["mv"] >= 4150 and -30 <= s["ma"] <= 200 and
-                   (s["status"] == "Full" or s["pct"] >= 95))
+                   s["status"] == "Full" and s["pct"] >= 95)
             m = {"top":m.get("top",0)+dt if top and m.get("topped") else 0, "topped":top}
         else:
             if m.get("online")=="1":

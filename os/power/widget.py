@@ -11,6 +11,11 @@ def latest():
         pass
     return {}
 
+def inconsistent(s):
+    return s.get("online") == "1" and s.get("pct", 100) < 80 and (
+        s.get("status") == "Full" or s.get("mv", 0) >= 4100 and s.get("pct", 100) < 20
+    )
+
 def mode(s):
     if not s: return "Нет данных","#ADBACA"
     if s.get("ready"): return "К замеру готов","#64E3BD"
@@ -18,6 +23,7 @@ def mode(s):
     if s["ma"]< -30:
         if s["mv"]<=3500: return "Низкое напряжение","#FF9586"
         return ("USB · разряд" if s["online"]=="1" else "Разряд"),"#FFBE72"
+    if inconsistent(s): return "Проверить %","#FFBE72"
     if s["status"]=="Full": return "Заряжен","#64E3BD"
     if s["online"]=="1" and s["ma"]>30: return "Зарядка","#64E3BD"
     return "Питание USB" if s["online"]=="1" else "Ожидание","#93C8FF"
@@ -29,7 +35,8 @@ if __name__=="__main__" and len(sys.argv)==1:
     if s.get("ready"): icon="✓ "
     if s.get("finished"): icon="⚠ "
     if title=="Низкое напряжение": icon="⚠ "
-    print(f'<txt>  <span foreground="{color}"><b>{icon}{s.get("pct","—")}%</b></span>  </txt><txtclick>latte-power open</txtclick><tool>{title} · Аккумулятор</tool>')
+    if inconsistent(s): icon="⚠ "
+    print(f'<txt>  <span foreground="{color}"><b>{icon}{s.get("pct","—")}%</b></span>  </txt><txtclick>{Path(__file__).resolve()} open</txtclick><tool>{title} · Аккумулятор</tool>')
     sys.exit()
 
 def draw(_,c):
@@ -102,13 +109,19 @@ def draw(_,c):
     text(64,687,f"+{gained} мА·ч",27,mint,True)
     text(330,687,f"−{used} мА·ч",27,orange,True)
     text(988,686,f"Замер  {secs//3600} ч {secs%3600//60} мин" if secs>=60 else f"Замер  {secs} с",22,muted,False,1)
-    first=("Замер ёмкости","Идёт зарядка" if online else "Неполный цикл")
+    first=("Замер ёмкости",title if online else "Неполный цикл")
     if online and s.get("stable"):
         first=("Замер ёмкости","Можно отключить" if s.get("ready") else f"Проверка {s['stable']}/120 с")
     elif s.get("finished"): first=("Замер завершён","Подключи USB")
     elif s.get("qualified"): first=("Замер ёмкости","Идёт замер")
     if "minutes" in s: first=("До резерва",f"≈ {s['minutes']//60} ч {s['minutes']%60} мин")
-    for i,(label,value) in enumerate([first,("Полезная ёмкость",str(s["usable"])+" мА·ч" if s.get("usable") else "Сбор данных"),("Лимит USB" if online else "С отключения",num(s["limit"]/1000,2)+" А" if online and s.get("limit") else ("—" if online else str(s.get("used",0))+" мА·ч"))]):
+    if inconsistent(s):
+        first=("Оценка заряда","Неточная")
+    limit = s.get("ico_limit") or s.get("limit")
+    usb_label = "Лимит ICO" if s.get("ico_limit") else "Лимит USB"
+    if s.get("current_limited"): usb_label = "Упор в ток USB"
+    if s.get("voltage_limited"): usb_label = "Просадка USB"
+    for i,(label,value) in enumerate([first,("Полезная ёмкость",str(s["usable"])+" мА·ч" if s.get("usable") else "Сбор данных"),(usb_label if online else "С отключения",num(limit/1000,2)+" А" if online and limit else ("—" if online else str(s.get("used",0))+" мА·ч"))]):
         x=32+i*338; box(x,746,320,126,25,card)
         text(x+25,791,label,22,muted); text(x+25,842,value,29,white,True)
 

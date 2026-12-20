@@ -1,0 +1,89 @@
+#!/usr/bin/python3
+import fcntl
+import os
+import sys
+import time
+from pathlib import Path
+
+import dbus
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gio, Gtk
+
+
+def toggle():
+    guard = Path(os.environ["XDG_RUNTIME_DIR"]) / "latte-keyboard.lock"
+    with guard.open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock.seek(0)
+        now = time.monotonic()
+        if now - float(lock.read() or 0) < 0.45:
+            return
+        keyboard = dbus.SessionBus().get_object(
+            "org.onboard.Onboard", "/org/onboard/Onboard/Keyboard"
+        )
+        dbus.Interface(keyboard, "org.onboard.Onboard.Keyboard").ToggleVisible()
+        lock.seek(0)
+        lock.truncate()
+        lock.write(str(now))
+
+
+def resize(height, edge):
+    settings = Gio.Settings.new("org.onboard.window")
+    settings.set_string("docking-edge", edge)
+    for orientation in ("landscape", "portrait"):
+        profile = Gio.Settings.new("org.onboard.window." + orientation)
+        profile.set_int("dock-height", height)
+        profile.set_boolean("dock-expand", True)
+    settings.set_boolean("docking-shrink-workarea", True)
+    settings.set_boolean("docking-enabled", True)
+    Gio.Settings.sync()
+
+
+def preferences():
+    window = Gtk.Window(title="Экранная клавиатура")
+    window.set_position(Gtk.WindowPosition.CENTER)
+    window.set_keep_above(True)
+    window.set_border_width(24)
+    window.connect("destroy", Gtk.main_quit)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
+    window.add(box)
+    box.add(Gtk.Label(label="Высота клавиатуры, пиксели"))
+    scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 320, 720, 20)
+    scale.set_size_request(640, 80)
+    scale.set_digits(0)
+    scale.set_value(Gio.Settings.new("org.onboard.window.landscape").get_int("dock-height"))
+    box.add(scale)
+    presets = Gtk.Box(spacing=12, homogeneous=True)
+    for title, height in (("Маленькая", 360), ("Средняя", 480), ("Большая", 620)):
+        button = Gtk.Button(label=title)
+        button.set_size_request(185, 74)
+        button.connect("clicked", lambda _, value=height: scale.set_value(value))
+        presets.add(button)
+    box.add(presets)
+    row = Gtk.Box(spacing=12, homogeneous=True)
+    def apply(_, edge):
+        resize(round(scale.get_value()), edge)
+        window.destroy()
+    for title, edge in (("Закрепить сверху", "top"), ("Закрепить снизу", "bottom")):
+        button = Gtk.Button(label=title)
+        button.set_size_request(280, 78)
+        button.connect("clicked", apply, edge)
+        row.add(button)
+    box.add(row)
+    window.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["toggle"]:
+        toggle()
+    elif sys.argv[1:] == ["size"]:
+        preferences()
+    elif sys.argv[1:] == ["setup"]:
+        Gio.Settings.new("org.onboard.auto-show").set_boolean("enabled", False)
+        Gio.Settings.new("org.onboard").set_boolean("start-minimized", True)
+        resize(480, "top")
+    else:
+        sys.exit("latte-keyboard toggle|size|setup")

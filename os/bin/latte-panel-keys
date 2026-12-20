@@ -1,0 +1,48 @@
+#!/usr/bin/python3
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def panel(*args):
+    return subprocess.check_output(["xfconf-query", "-c", "xfce4-panel", *args],
+                                   text=True, env={**os.environ, "LC_ALL": "C"})
+
+
+def install():
+    prop = "/panels/panel-1/plugin-ids"
+    ids = [int(line) for line in panel("-p", prop).splitlines() if line.isdigit()]
+    if not ids:
+        sys.exit("Cannot identify the Xfce panel")
+    root = Path.home() / ".config/xfce4/panel"
+    root.mkdir(parents=True, exist_ok=True)
+    executable = Path(__file__).resolve().with_name("latte-keyboard")
+    properties = panel("-l").splitlines()
+    known = {int(key.split("/")[2].split("-")[1]) for key in properties
+             if key.startswith("/plugins/plugin-")}
+    added = []
+    for action, label, tip in (("toggle", "⌨", "Показать или скрыть клавиатуру"),
+                               ("size", "↕", "Размер и положение клавиатуры")):
+        action_path = f"{executable} {action}"
+        if any((root / f"genmon-{item}.rc").is_file() and
+               f"latte-keyboard {action}" in (root / f"genmon-{item}.rc").read_text() for item in ids):
+            continue
+        number = max(known | set(ids) | set(added)) + 1
+        while (root / f"genmon-{number}.rc").exists():
+            number += 1
+        markup = f"<txt>  {label}  </txt><txtclick>{action_path}</txtclick><tool>{tip}</tool>"
+        (root / f"genmon-{number}.rc").write_text(
+            f"Command=/usr/bin/echo '{markup}'\nUseLabel=0\nText=\nUpdatePeriod=60000\nFont=DejaVu Sans 17\n"
+        )
+        panel("-p", f"/plugins/plugin-{number}", "-n", "-t", "string", "-s", "genmon")
+        added.append(number)
+    if added:
+        arguments = []
+        for number in added + ids:
+            arguments.extend(["-t", "int", "-s", str(number)])
+        panel("-p", prop, *arguments)
+
+
+if __name__ == "__main__":
+    install()
