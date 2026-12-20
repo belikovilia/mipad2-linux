@@ -68,16 +68,6 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now iio-sensor-proxy latte-battery thermald
 
 echo "==> Configuring Onboard screen keyboard (auto-show + RU/EN + external keyboard detection)..."
-sudo tee /etc/xdg/autostart/latte-onboard.desktop >/dev/null <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=Onboard
-Exec=onboard --startup-delay=2.0
-Icon=onboard
-OnlyShowIn=XFCE;
-X-GNOME-Autostart-enabled=true
-EOF
-
 ONBOARD_LAYOUT_DIR="$TARGET_HOME/.local/share/onboard/layouts"
 mkdir -p "$ONBOARD_LAYOUT_DIR"
 cp /usr/share/onboard/layouts/Small-*.svg "$ONBOARD_LAYOUT_DIR/"
@@ -90,7 +80,42 @@ new = '<key group="bottomrow" id="LWIN" keysym="0xfe08" label="RU/EN" tooltip="Ð
 assert old in src
 Path(sys.argv[1]).write_text(src.replace(old, new, 1))
 PY
-chown -R "${TARGET_USER}:${TARGET_USER}" "$TARGET_HOME/.local"
+
+mkdir -p "$TARGET_HOME/.config/systemd/user"
+cat > "$TARGET_HOME/.config/systemd/user/latte-rotate.service" <<'EOF'
+[Unit]
+Description=Mi Pad 2 auto-rotation and touch sync
+After=graphical-session.target
+
+[Service]
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=%h/.Xauthority
+ExecStart=/usr/local/bin/latte-rotate daemon
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+EOF
+cat > "$TARGET_HOME/.config/systemd/user/latte-onboard.service" <<'EOF'
+[Unit]
+Description=Onboard on-screen keyboard
+After=graphical-session.target
+
+[Service]
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=%h/.Xauthority
+Environment=GTK_MODULES=gail:atk-bridge
+Environment=QT_ACCESSIBILITY=1
+Environment=QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
+ExecStart=/usr/bin/onboard
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+EOF
+chown -R "${TARGET_USER}:${TARGET_USER}" "$TARGET_HOME/.local" "$TARGET_HOME/.config"
 
 echo "==> Installing desktop shortcuts..."
 for dest in /usr/share/applications "$TARGET_HOME/Desktop"; do
