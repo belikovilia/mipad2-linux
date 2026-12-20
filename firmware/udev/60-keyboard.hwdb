@@ -1,0 +1,14 @@
+###########################################################
+# Xiaomi Mi Pad 2 (latte) capacitive bezel buttons
+# Source: systemd/systemd-stable hwdb.d/60-keyboard.hwdb & xiaomi-latte-dev/docs
+#
+# Menu: LeftMeta + S   -> menu      (ignore LeftMeta, map S to menu)
+# Home: LeftCtrl + Esc -> LeftMeta  (ignore LeftCtrl, map Esc to LeftMeta)
+# Back: Backspace      -> back      (map Backspace to back)
+###########################################################
+evdev:name:FTSC1000:00 2808:509C Keyboard:dmi:*:svnXiaomiInc:pnMipad2:*
+ KEYBOARD_KEY_700e0=reserved
+ KEYBOARD_KEY_700e3=reserved
+ KEYBOARD_KEY_70016=menu
+ KEYBOARD_KEY_70029=leftmeta
+ KEYBOARD_KEY_7002a=back

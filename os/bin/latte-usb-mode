@@ -1,0 +1,41 @@
+#!/bin/sh
+set -eu
+
+# Toggle Cherry Trail USB controller between Host mode (keyboards, drives)
+# and USB Ethernet gadget mode (10.77.42.2/30 for wired VNC monitor).
+
+ROLE_PATH=$(ls /sys/class/usb_role/*/role 2>/dev/null | head -n1 || true)
+
+mode_status() {
+    role="unknown"
+    [ -n "$ROLE_PATH" ] && role=$(cat "$ROLE_PATH" 2>/dev/null || echo "unknown")
+    udc=$(cat /sys/kernel/config/usb_gadget/latte/UDC 2>/dev/null || true)
+    if [ -n "$udc" ]; then
+        echo "gadget (role=$role, udc=$udc)"
+    else
+        echo "host (role=$role)"
+    fi
+}
+
+case "${1:-status}" in
+    status)
+        mode_status
+        ;;
+    host)
+        systemctl stop latte-usb.service 2>/dev/null || true
+        if [ -f /sys/kernel/config/usb_gadget/latte/UDC ]; then
+            echo "" > /sys/kernel/config/usb_gadget/latte/UDC 2>/dev/null || true
+        fi
+        [ -n "$ROLE_PATH" ] && echo host > "$ROLE_PATH" 2>/dev/null || true
+        mode_status
+        ;;
+    gadget)
+        [ -n "$ROLE_PATH" ] && echo device > "$ROLE_PATH" 2>/dev/null || true
+        systemctl start latte-usb.service
+        mode_status
+        ;;
+    *)
+        echo "Usage: latte-usb-mode [status|host|gadget]" >&2
+        exit 2
+        ;;
+esac

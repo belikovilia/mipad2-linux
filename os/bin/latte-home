@@ -1,0 +1,160 @@
+#!/usr/bin/python3
+import json
+import os
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+# Pin WebKit worker processes to a single core to reduce power spikes under 2 GB RAM.
+if hasattr(os, "sched_getaffinity"):
+    allowed = os.sched_getaffinity(0)
+    os.sched_setaffinity(0, {2 if 2 in allowed else min(allowed)})
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("WebKit2", "4.1")
+from gi.repository import Gio, GLib, Gtk, WebKit2
+
+CONFIG_URL = Path.home() / ".config" / "latte-home" / "url"
+
+
+def get_home_url() -> str:
+    env_url = os.environ.get("LATTE_HOME_URL", "").strip()
+    if env_url:
+        return env_url
+    try:
+        saved = CONFIG_URL.read_text().strip()
+        if saved:
+            return saved
+    except OSError:
+        pass
+    return "http://homeassistant.local:8123"
+
+
+HOME = get_home_url()
+ALLOWED = urlsplit(HOME)
+os.umask(0o077)
+DATA_DIR = Path.home() / ".local" / "share" / "latte-home"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def policy(view, decision, kind):
+    if kind in (WebKit2.PolicyDecisionType.NAVIGATION_ACTION, WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION):
+        u = urlsplit(decision.get_navigation_action().get_request().get_uri())
+        if u.netloc != ALLOWED.netloc or u.scheme not in ("http", "https"):
+            decision.ignore()
+            return True
+    return False
+
+
+def power_warning(s: dict, now: float) -> str:
+    # Empirical load guard for degraded Mi Pad 2 packs; skip guard if monitor is not running.
+    if not s:
+        return ""
+    mv = s.get("mv")
+    if not isinstance(mv, (int, float)) or not isinstance(s.get("t"), (int, float)) or abs(now - s["t"]) > 30:
+        return ""
+    pct = s.get("pct")
+    if pct is None:
+        return ""
+    if mv < 3550 or (mv < 3800 and pct <= 5):
+        return f"Батарея под нагрузкой: {mv/1000:.2f} В.\nПодключи питание и дай планшету зарядиться."
+    if s.get("online") == "1" and 0 < (s.get("limit") or 0) <= 500 and pct <= 5:
+        return "Вход USB ограничен до 500 мА, батарея почти разряжена.\nДай устройству зарядиться или проверь кабель."
+    return ""
+
+
+def open_web(w: Gtk.ApplicationWindow) -> None:
+    mgr = WebKit2.WebsiteDataManager(
+        base_data_directory=str(DATA_DIR),
+        base_cache_directory=str(Path.home() / ".cache" / "latte-home"),
+    )
+    ctx = WebKit2.WebContext.new_with_website_data_manager(mgr)
+    view = WebKit2.WebView.new_with_context(ctx)
+    view.get_settings().set_hardware_acceleration_policy(WebKit2.HardwareAccelerationPolicy.NEVER)
+    view.get_settings().set_enable_smooth_scrolling(False)
+    view.get_settings().set_media_playback_requires_user_gesture(True)
+    view.connect("decide-policy", policy)
+    view.connect(
+        "notify::title",
+        lambda v, _p: w.set_title("Дом · Home Assistant" if not v.get_title() else "Дом · " + v.get_title()[:65]),
+    )
+    w.add(view)
+    w.maximize()
+    w.show_all()
+    view.load_uri(HOME)
+
+
+def activate(app: Gtk.Application) -> None:
+    if app.get_active_window():
+        app.get_active_window().present()
+        return
+
+    w = Gtk.ApplicationWindow(application=app, title="Дом · Home Assistant")
+    w.set_default_size(980, 720)
+    running = [False]
+
+    panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=32)
+    panel.set_valign(Gtk.Align.CENTER)
+    panel.set_halign(Gtk.Align.CENTER)
+    warn = Gtk.Label()
+    warn.set_justify(Gtk.Justification.CENTER)
+    panel.add(warn)
+
+    def start(*_):
+        if running[0]:
+            return
+        if w.get_child():
+            w.remove(panel)
+        running[0] = True
+        open_web(w)
+
+    def check_power():
+        try:
+            s = json.loads(Path("/run/latte-power.json").read_text())
+        except (OSError, ValueError):
+            s = {}
+        warning = power_warning(s, time.time())
+        if warning:
+            if running[0]:
+                running[0] = False
+                child = w.get_child()
+                if child:
+                    child.destroy()
+            warn.set_text(warning)
+            if not w.get_child():
+                w.add(panel)
+                panel.show_all()
+        elif not w.get_child():
+            start()
+        elif w.get_child() is panel:
+            warn.set_text("Показания восстановились. Нажми кнопку для запуска.")
+        return True
+
+    def retry(*_):
+        if w.get_child() is panel:
+            w.remove(panel)
+        check_power()
+
+    button = Gtk.Button(label="Проверить питание и открыть Дом")
+    button.set_size_request(640, 90)
+    button.connect("clicked", retry)
+    panel.add(button)
+
+    close = Gtk.Button(label="Закрыть")
+    close.set_size_request(640, 80)
+    close.connect("clicked", lambda *_: w.destroy())
+    panel.add(close)
+
+    w.maximize()
+    w.show_all()
+    check_power()
+    timer = GLib.timeout_add_seconds(3, check_power)
+    w.connect("destroy", lambda *_: GLib.source_remove(timer))
+
+
+if __name__ == "__main__":
+    app = Gtk.Application(application_id="cc.belikov.home.Latte", flags=Gio.ApplicationFlags.FLAGS_NONE)
+    app.connect("activate", activate)
+    app.run([])

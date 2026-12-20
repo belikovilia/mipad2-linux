@@ -1,0 +1,15 @@
+[Unit]
+Description=Mi Pad 2 BQ25890/BQ27520 power monitor
+After=multi-user.target
+
+[Service]
+ExecStart=/usr/local/bin/latte-battery
+Restart=on-failure
+ProtectSystem=strict
+ReadWritePaths=/run /var/lib/latte-power
+ProtectHome=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

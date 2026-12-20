@@ -1,0 +1,69 @@
+#!/bin/busybox sh
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mount -t sysfs sysfs /sys
+mount -t proc proc /proc
+exec </dev/console >/dev/console 2>&1
+
+echo "LATTE72 init: $(uname -r)"
+if [ "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" != "Mipad2" ]; then
+    echo "This boot image requires Xiaomi Mi Pad 2 (Mipad2)"
+    sleep 5
+    poweroff -f
+    while true; do sleep 60; done
+fi
+
+fail() {
+    echo "LATTE72 error: $1"
+    sync
+    sleep 10
+    poweroff -f
+    while true; do sleep 60; done
+}
+
+ROOT_DEV="/dev/mmcblk0p13"
+for arg in $(cat /proc/cmdline); do
+    case "$arg" in
+        root=*) ROOT_DEV="${arg#root=}" ;;
+    esac
+done
+
+i=0
+while [ ! -b "$ROOT_DEV" ]; do
+    i=$((i + 1))
+    [ "$i" -lt 25 ] || fail "Root device $ROOT_DEV not found"
+    sleep 1
+done
+
+mount -t ext4 -o ro,noatime "$ROOT_DEV" /newroot || fail "Mount $ROOT_DEV failed"
+[ -x /newroot/sbin/init ] || fail "Invalid rootfs on $ROOT_DEV"
+
+# Ensure Cherry Trail dual-role USB controller starts in host mode when gadget service is masked
+for role in /sys/class/usb_role/*/role; do
+    [ ! -e "$role" ] || echo host > "$role" 2>/dev/null || true
+done
+
+mods=/newroot/usr/lib/modules
+ucm=/newroot/usr/share/alsa/ucm2
+
+if [ -d /payload/modules ]; then
+    mkdir -p "$mods"
+    mount -t tmpfs -o size=36m tmpfs "$mods" || fail "Modules tmpfs"
+    cp -a /payload/modules/. "$mods/" || fail "Copy modules"
+fi
+
+if [ -d /payload/audio ] && [ -d "$ucm" ]; then
+    mkdir -p /payload/audio-base
+    cp -a "$ucm"/. /payload/audio-base/ || fail "Backup base UCM2"
+    mount -t tmpfs -o size=16m tmpfs "$ucm" || fail "UCM2 tmpfs"
+    cp -a /payload/audio-base/. "$ucm/" || fail "Restore base UCM2"
+    cp -a /payload/audio/. "$ucm/" || fail "Overlay Mi Pad 2 UCM2"
+fi
+
+mount -o remount,rw,noatime /newroot || fail "Remount rw"
+for d in proc sys dev; do
+    mount --move "/$d" "/newroot/$d" || fail "Move /$d"
+done
+
+exec switch_root /newroot /sbin/init

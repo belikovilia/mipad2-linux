@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Перезагрузить в BIOS (UEFI)
+Icon=preferences-system
+Exec=pkexec systemctl reboot --firmware-setup
+Terminal=false

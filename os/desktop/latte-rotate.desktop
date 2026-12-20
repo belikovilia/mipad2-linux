@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Ориентация экрана
+Icon=video-display
+Exec=latte-rotate ui
+Terminal=false

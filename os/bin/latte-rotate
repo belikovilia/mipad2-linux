@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Screen orientation and touchscreen sync daemon/controller for Xiaomi Mi Pad 2 (X11).
+
+Keeps xrandr output rotation and FocalTech touchscreen coordinate mapping
+synchronized so touch input never drifts after manual or accelerometer rotation.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+CONFIG_DIR = Path.home() / ".config" / "latte-rotate"
+LOCK_FILE = CONFIG_DIR / "lock"
+
+# iio-sensor-proxy orientation -> xrandr rotation for Mi Pad 2 (native panel is portrait 1536x2048)
+SENSOR_TO_XRANDR = {
+    "normal": "right",       # landscape (camera/bezel top)
+    "bottom-up": "left",     # inverted landscape
+    "left-up": "normal",     # portrait
+    "right-up": "inverted",  # inverted portrait
+}
+
+ROTATION_ORDER = ["right", "normal", "left", "inverted"]
+ROTATION_LABELS = {
+    "right": "Альбом",
+    "left": "Альбом ↺",
+    "normal": "Портрет",
+    "inverted": "Портрет ↺",
+}
+
+
+def get_output() -> str:
+    out = subprocess.check_output(["xrandr", "--query"], text=True)
+    for line in out.splitlines():
+        if " connected" in line:
+            return line.split()[0]
+    return "DSI-1"
+
+
+def get_current_rotation(output: str) -> str:
+    out = subprocess.check_output(["xrandr", "--query"], text=True)
+    for line in out.splitlines():
+        if line.startswith(f"{output} connected"):
+            m = re.search(r"\b(normal|left|right|inverted)\b\s+\(", line)
+            if m:
+                return m.group(1)
+    return "right"
+
+
+def get_touch_ids() -> list[str]:
+    ids = []
+    for dev_id in subprocess.check_output(["xinput", "list", "--id-only"], text=True).splitlines():
+        dev_id = dev_id.strip()
+        if not dev_id:
+            continue
+        name = subprocess.check_output(["xinput", "list", "--name-only", dev_id], text=True).strip()
+        props = subprocess.check_output(["xinput", "list-props", dev_id], text=True)
+        if "libinput Calibration Matrix (" in props or re.search(
+            r"FTSC|FocalTech|ft5|touchscreen|ATML1000", name, re.I
+        ):
+            ids.append(dev_id)
+    return ids
+
+
+def apply_rotation(rotation: str) -> None:
+    if rotation not in ROTATION_ORDER:
+        raise ValueError(f"Unsupported rotation: {rotation}")
+    output = get_output()
+    subprocess.run(["xrandr", "--output", output, "--rotate", rotation], check=True)
+    for dev_id in get_touch_ids():
+        subprocess.run(["xinput", "map-to-output", dev_id, output], check=False)
+
+
+def read_lock() -> str | None:
+    try:
+        val = LOCK_FILE.read_text().strip()
+        return val if val else None
+    except OSError:
+        return None
+
+
+def set_lock(val: str | None) -> None:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    if val is None:
+        LOCK_FILE.unlink(missing_ok=True)
+    else:
+        LOCK_FILE.write_text(val + "\n")
+
+
+def run_daemon() -> None:
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    locked = read_lock()
+    if locked in ROTATION_ORDER:
+        apply_rotation(locked)
+
+    while True:
+        try:
+            proc = subprocess.Popen(
+                ["monitor-sensor", "--accel"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,
+            )
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                m = re.search(r"Accelerometer orientation changed:\s*([a-z-]+)", line)
+                if not m:
+                    continue
+                if read_lock():
+                    continue
+                rot = SENSOR_TO_XRANDR.get(m.group(1))
+                if rot and rot != get_current_rotation(get_output()):
+                    apply_rotation(rot)
+            proc.wait()
+        except FileNotFoundError:
+            # iio-sensor-proxy not installed; keep sleeping cleanly
+            time.sleep(30)
+        except Exception:
+            time.sleep(5)
+
+
+def print_genmon() -> None:
+    output = get_output()
+    cur = get_current_rotation(output)
+    locked = read_lock()
+    label = ROTATION_LABELS.get(cur, cur)
+    icon = "🔒" if locked else "↻"
+    tip = f"Ориентация: {label} ({'зафиксирована' if locked else 'авто'}). Нажмите для поворота."
+    print(f"<txt>  {icon} {label}  </txt><txtclick>latte-rotate next</txtclick><tool>{tip}</tool>")
+
+
+def open_menu() -> None:
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    w = Gtk.Window(title="Ориентация экрана")
+    w.set_position(Gtk.WindowPosition.CENTER)
+    w.set_border_width(18)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+    w.add(box)
+
+    auto_btn = Gtk.Button(label="↻ Автоповорот (по датчику)")
+    auto_btn.set_size_request(360, 64)
+    auto_btn.connect("clicked", lambda *_: (set_lock(None), w.destroy()))
+    box.add(auto_btn)
+
+    for rot in ROTATION_ORDER:
+        btn = Gtk.Button(label=f"🔒 Зафиксировать: {ROTATION_LABELS[rot]}")
+        btn.set_size_request(360, 64)
+        btn.connect("clicked", lambda _, r=rot: (set_lock(r), apply_rotation(r), w.destroy()))
+        box.add(btn)
+
+    w.connect("destroy", Gtk.main_quit)
+    w.show_all()
+    Gtk.main()
+
+
+def main() -> None:
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "genmon"
+    if cmd == "daemon":
+        run_daemon()
+    elif cmd == "genmon":
+        print_genmon()
+    elif cmd == "next":
+        output = get_output()
+        cur = get_current_rotation(output)
+        nxt = ROTATION_ORDER[(ROTATION_ORDER.index(cur) + 1) % len(ROTATION_ORDER)]
+        set_lock(nxt)
+        apply_rotation(nxt)
+    elif cmd == "auto":
+        set_lock(None)
+    elif cmd == "set" and len(sys.argv) == 3:
+        set_lock(sys.argv[2])
+        apply_rotation(sys.argv[2])
+    elif cmd == "sync":
+        output = get_output()
+        for dev_id in get_touch_ids():
+            subprocess.run(["xinput", "map-to-output", dev_id, output], check=False)
+    elif cmd == "ui":
+        open_menu()
+    else:
+        print("Usage: latte-rotate [daemon|genmon|next|auto|set <rot>|sync|ui]", file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,40 @@
+#!/usr/bin/python3
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, Gtk
+
+window = Gtk.Window(title="Mi Pad · Проверка касаний")
+window.set_default_size(820, 540)
+window.maximize()
+window.connect("destroy", Gtk.main_quit)
+grid = Gtk.Grid(row_homogeneous=True, column_homogeneous=True, row_spacing=24, column_spacing=24, margin=32)
+window.add(grid)
+remaining = {"Слева сверху", "Справа сверху", "Слева снизу", "Справа снизу"}
+label = Gtk.Label(label="Коснись четырёх углов")
+grid.attach(label, 0, 1, 3, 1)
+
+
+def test(button, event, title):
+    device = event.get_source_device()
+    if device is None or device.get_source() != Gdk.InputSource.TOUCHSCREEN:
+        label.set_text("Коснись кнопки пальцем")
+        return False
+    remaining.discard(title)
+    button.set_label("✓ " + title)
+    label.set_text("Все четыре касания получены" if not remaining else "Осталось: " + str(len(remaining)))
+    return False
+
+
+for title in remaining:
+    button = Gtk.Button(label=title)
+    button.add_events(Gdk.EventMask.TOUCH_MASK | Gdk.EventMask.BUTTON_PRESS_MASK)
+    button.connect("touch-event", test, title)
+    button.connect("button-press-event", test, title)
+    grid.attach(button, 0 if "Слева" in title else 2, 0 if "сверху" in title else 2, 1, 1)
+
+close = Gtk.Button(label="Закрыть")
+close.connect("clicked", lambda _btn: window.destroy())
+grid.attach(close, 1, 2, 1, 1)
+window.show_all()
+Gtk.main()

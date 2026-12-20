@@ -1,0 +1,31 @@
+# Xiaomi Mi Pad 2 (`latte`) — Linux 7.2 + Ubuntu/Xubuntu Desktop
+
+Репозиторий для превращения **Xiaomi Mi Pad 2 (Intel Atom x5-Z8500, Cherry Trail)** в полноценный планшет/киоск под управлением **Ubuntu 24.04 (Xfce X11)** на базе ядра **Linux 7.2.0** от сообщества [`xiaomi-latte-dev`](https://github.com/xiaomi-latte-dev).
+
+## Что внутри
+- [`kernel/`](kernel/README.md) — бинарный патчер `DSDT.aml` (`FTSC0001` тачскрин + `PCI0.URT1` Bluetooth), initramfs-скрипт, `grub.cfg` (с `mitigations=off`, `usbcore.autosuspend=-1`, `fwsetup` для входа в BIOS) и воспроизводимая сборка standalone `LATTE72.EFI`.
+- [`firmware/`](firmware/README.md) — ALSA UCM2 профили для кодека **RT5659** и двух усилителей **TFA9890**, а также `60-keyboard.hwdb` для нижних сенсорных кнопок (`Menu / Home / Back`).
+- [`os/`](os/README.md) — скрипт превращения минимальной сборки Ubuntu 24.04 в удобную планшетную ОС:
+  - десктоп-утилиты (`mousepad`, `nano`, `ristretto`, `engrampa`, `pavucontrol`, `libva-intel-driver` + `ANV_DEBUG`);
+  - **`latte-rotate`** — автоповорот экрана (`iio-sensor-proxy`) и ручной переключатель с автоматической перепривязкой тачскрина (`xinput map-to-output`);
+  - **`latte-battery` / `latte-power`** — телеметрия и виджет контроллеров `bq25890` + `bq27520`;
+  - **`latte-home`** — лёгкая GTK3/WebKit2-панель для Home Assistant (привязка к 1 ядру CPU, защита от просадки напряжения);
+  - **`latte-usb-mode`** — переключение USB между `host` и `gadget` (USB Ethernet для второго монитора).
+- [`docs/`](docs/hardware-and-usb.md) — разбор железа, USB-C / PD-хабов, зарядки, BIOS и разметки eMMC на базе опыта 4PDA (`showtopic=713227`).
+
+## Быстрый старт на планшете с Ubuntu/Xubuntu 24.04
+```bash
+git clone https://github.com/belikovilia/mipad2-linux.git
+cd mipad2-linux
+chmod +x os/setup-tablet-os.sh
+./os/setup-tablet-os.sh
+```
+
+Для входа в BIOS без USB-клавиатуры:
+```bash
+sudo systemctl reboot --firmware-setup
+```
+
+## Благодарности и upstream
+- Ядро, прошивки и UCM2: [`xiaomi-latte-dev`](https://github.com/xiaomi-latte-dev) (`Qs315490` и контрибьюторы)
+- База знаний сообщества: тема Xiaomi Mi Pad 2 на 4PDA (`showtopic=713227`)

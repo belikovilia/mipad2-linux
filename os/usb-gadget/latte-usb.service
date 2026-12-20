@@ -1,0 +1,13 @@
+[Unit]
+Description=Mi Pad 2 USB Ethernet Gadget
+After=systemd-modules-load.service sys-kernel-config.mount
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/latte-usb
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target
