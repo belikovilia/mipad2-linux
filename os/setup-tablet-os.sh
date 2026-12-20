@@ -44,6 +44,7 @@ fi
 if ! grep -q '^GTK_MODULES=' /etc/environment 2>/dev/null; then
     printf 'GTK_MODULES=gail:atk-bridge\nQT_ACCESSIBILITY=1\nQT_LINUX_ACCESSIBILITY_ALWAYS_ON=1\n' | sudo tee -a /etc/environment >/dev/null
 fi
+sudo install -Dm644 "$REPO_ROOT/os/latte-rt5659.conf" /etc/modprobe.d/latte-rt5659.conf
 sudo mkdir -p /etc/modules-load.d
 echo 'snd_soc_rt5659' | sudo tee /etc/modules-load.d/xiaomi-latte.conf >/dev/null
 
@@ -76,8 +77,10 @@ import sys
 from pathlib import Path
 src = Path("/usr/share/onboard/layouts/Small.onboard").read_text()
 old = '<key group="bottomrow" id="LWIN"/>'
-new = '<key group="bottomrow" id="LWIN" keysym="0xfe08" label="RU/EN" tooltip="Смена языка (RU/EN)"/>'
+new = '<key group="bottomrow" id="latte-language" svg_id="LWIN" keysym="0xfe08" label="RU/EN" tooltip="Смена языка (RU/EN)"/>'
 assert old in src
+assert 'id="BKSP"/>' in src
+src = src.replace('id="BKSP"/>', 'id="BKSP" action="delayed-stroke"/>')
 Path(sys.argv[1]).write_text(src.replace(old, new, 1))
 PY
 
@@ -150,11 +153,13 @@ if [ -n "${DISPLAY:-}" ] && [ "$(id -un)" = "$TARGET_USER" ]; then
     gsettings set org.onboard.window.portrait height 540 2>/dev/null || true
     gsettings set org.onboard.window.portrait x 48 2>/dev/null || true
     gsettings set org.onboard.window.portrait y 1460 2>/dev/null || true
-    gsettings set org.onboard.keyboard touch-feedback-enabled true 2>/dev/null || true
+    gsettings set org.onboard.keyboard touch-feedback-enabled false
+    gsettings set org.onboard.keyboard show-click-buttons true
+    gsettings set org.onboard.keyboard key-synth XTest
     gsettings set org.onboard.keyboard show-secondary-labels true 2>/dev/null || true
     gsettings set org.onboard.keyboard touch-input "single" 2>/dev/null || true
     gsettings set org.onboard.keyboard input-event-source GTK
-    gsettings set org.onboard.keyboard default-key-action "single-stroke" 2>/dev/null || true
+    gsettings set org.onboard.keyboard default-key-action "delayed-stroke"
     systemctl --user daemon-reload
     systemctl --user enable --now latte-rotate.service latte-onboard.service
 else
