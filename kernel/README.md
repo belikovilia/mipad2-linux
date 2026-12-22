@@ -1,5 +1,7 @@
 # Ядро Linux 7.2.0 и сборка standalone UEFI (`LATTE72.EFI`)
 
+> **Не используйте DSDT override из этого раздела на внутреннем загрузчике.** Адрес `GNVS` в сохранённом DSDT может не совпасть с текущим, и тогда ядро не найдёт eMMC. Рабочий вариант: [прямая загрузка](../docs/direct-secure-boot.md) и [`patches/latte-osid.patch`](patches/latte-osid.patch).
+
 ## Зачем нужен свой EFI-образ
 На Xiaomi Mi Pad 2 штатная таблица ACPI DSDT содержит две проблемы для mainline Linux:
 1. Тачскрин `FTSC0001` скрывается в `_STA`, если `OSID != 4` (зависит от режима BIOS).

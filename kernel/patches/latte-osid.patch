@@ -1,0 +1,96 @@
+--- a/drivers/acpi/acpica/nsxfname.c
++++ b/drivers/acpi/acpica/nsxfname.c
+@@ -503,6 +503,7 @@
+ 	/* First AML opcode in the table must be a control method */
+ 
+ 	parser_state.aml = buffer + sizeof(struct acpi_table_header);
++	parser_state.aml_end = buffer + table->length;
+ 	opcode = acpi_ps_peek_opcode(&parser_state);
+ 	if (opcode != AML_METHOD_OP) {
+ 		return (AE_BAD_PARAMETER);
+--- a/drivers/acpi/bus.c
++++ b/drivers/acpi/bus.c
+@@ -1469,6 +1469,56 @@
+ 	return acpi_sysfs_table_handler(event, table, context);
+ }
+ 
++#ifdef CONFIG_X86
++/*
++ * The Xiaomi Mi Pad 2 firmware describes two sets of devices in its DSDT and
++ * picks one with the \OSID field in GNVS: 4 is Android-IA, 1 is Windows.
++ * It stays at 4 with a self-signed boot image, but the in-kernel support
++ * (x86-android-tablets, lp855x, rt5659, FTSC1000 touchscreen) is written for
++ * the Windows set. Select it before any _INI or _STA runs.
++ */
++static const struct dmi_system_id latte_dmi_table[] __initconst = {
++	{
++		.matches = {
++			DMI_MATCH(DMI_SYS_VENDOR, "Xiaomi Inc"),
++			DMI_MATCH(DMI_PRODUCT_NAME, "Mipad2"),
++		},
++	},
++	{ }
++};
++
++/* Method (XOSF) { Store (One, \OSID) } */
++static u8 latte_osid_aml[] __initdata = {
++	'S', 'S', 'D', 'T', 50, 0, 0, 0, 2, 0,
++	'L', 'A', 'T', 'T', 'E', ' ', 'O', 'S', 'I', 'D', 'F', 'I', 'X', ' ',
++	1, 0, 0, 0, 'L', 'N', 'U', 'X', 1, 0, 0, 0,
++	0x14, 0x0d, 'X', 'O', 'S', 'F', 0x00,
++	0x70, 0x01, 0x5c, 'O', 'S', 'I', 'D',
++};
++
++static void __init latte_acpi_windows_profile(void)
++{
++	unsigned long long before = 0, after = 0;
++	acpi_status status;
++
++	if (!dmi_check_system(latte_dmi_table))
++		return;
++
++	status = acpi_evaluate_integer(NULL, "\\OSID", NULL, &before);
++	if (ACPI_FAILURE(status) || before == 1)
++		return;
++
++	status = acpi_install_method(latte_osid_aml);
++	if (ACPI_SUCCESS(status))
++		status = acpi_evaluate_object(NULL, "\\XOSF", NULL, NULL);
++	acpi_evaluate_integer(NULL, "\\OSID", NULL, &after);
++	pr_info("Mi Pad 2: OSID %llu -> %llu (%s)\n", before, after,
++		acpi_format_exception(status));
++}
++#else
++static inline void latte_acpi_windows_profile(void) { }
++#endif
++
+ static int __init acpi_bus_init(void)
+ {
+ 	int result;
+@@ -1500,6 +1550,8 @@
+ 		goto error1;
+ 	}
+ 
++	latte_acpi_windows_profile();
++
+ 	status = acpi_initialize_objects(ACPI_FULL_INITIALIZATION);
+ 	if (ACPI_FAILURE(status)) {
+ 		pr_err("Unable to initialize ACPI objects\n");
+--- a/drivers/platform/x86/x86-android-tablets/other.c
++++ b/drivers/platform/x86/x86-android-tablets/other.c
+@@ -920,6 +920,15 @@
+ static void xiaomi_mipad2_exit(void)
+ {
+ 	/* ktd2026 的 swnode group 由 x86-android-tablets core 统一注销 */
++	struct device *client_dev;
++
++	/* Do not leave the codec pointing at a freed fwnode */
++	client_dev = bus_find_device(&i2c_bus_type, NULL, NULL, match_rt5659_client);
++	if (client_dev) {
++		set_secondary_fwnode(client_dev, NULL);
++		put_device(client_dev);
++	}
++
+ 	gpiod_remove_lookup_table(&xiaomi_mipad2_codec_rt5659_gpios);
+ 	software_node_unregister(&rt5659_swnode);
+ }

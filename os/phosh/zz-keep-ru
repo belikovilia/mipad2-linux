@@ -1,0 +1,2 @@
+# Keep Russian translations (the minimal image drops all of them)
+path-include=/usr/share/locale/ru/LC_MESSAGES/*.mo

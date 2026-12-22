@@ -4,12 +4,12 @@
 | Подсистема | Статус | Примечание |
 |---|---|---|
 | CPU / GPU (`Atom x5-Z8500` / `i915`) | ✅ | Стабильно с `intel_iommu=igfx_off i915.enable_guc=0`, в 7.2+ добавлены power well / vblank фиксы |
-| X11 (Xfce4 / MATE) | ✅ | Wayland пока нестабилен |
-| Сенсорный экран (`FTSC0001`) | ✅ | Требует патча `_STA` в `DSDT.aml` (`kernel/patch-dsdt.py`) |
+| X11 (Xfce4 / MATE) | ✅ | Phosh (Wayland) запускается на `7.2.0-latte1`, см. [`os/phosh`](../os/phosh/README.md) |
+| Сенсорный экран (`FTSC0001`) | ✅ | В профиле Windows называется `FTSC1000`, см. [профили ACPI](direct-secure-boot.md#два-профиля-acpi) |
 | Емкостные кнопки (`Menu/Home/Back`) | ✅ | Через `firmware/udev/60-keyboard.hwdb` |
 | Wi-Fi (`BCM4356`) | ✅ | Нужен NVRAM `brcmfmac4356-pcie.txt` |
-| Bluetooth (`BCM4356A2`) | ✅ | Требует `BCM4356A2.hcd` + патч `PCIO.URT1 -> PCI0.URT1` в DSDT |
-| Звук (`RT5659` + 2× `TFA9890`) | ✅ | Работает на ядре `7.2.0` + `firmware/alsa-ucm2/` |
+| Bluetooth (`BCM4356A2`) | ✅ | Требует `BCM4356A2.hcd`; на `7.2.0-latte1` адаптер виден без патча DSDT |
+| Звук (`RT5659` + 2× `TFA9890`) | ✅ | `7.2.0-latte1` + `kernel/patches/latte-osid.patch` + `firmware/alsa-ucm2/` |
 | Датчики (`accel_3d`, `als`, `gyro`) | ✅ | `iio-sensor-proxy` + `latte-rotate` |
 | Видеоускорение VA-API | ✅ | `i965-va-driver` + `ANV_DEBUG=video-decode,video-encode` |
 | Камеры (`T4KA3` / `OV5693`) | ⚠️ | Драйверы в 7.2+, требуют `shisp_2401a0_v21.bin` и настройки AtomISP |

@@ -1,0 +1,11 @@
+# configuration.yaml in Home Assistant; replace TABLET_IP with the tablet address
+sensor:
+  - platform: rest
+    name: "Освещённость у планшета"
+    unique_id: mipad2_illuminance
+    resource: http://TABLET_IP:8765/illuminance
+    value_template: "{{ value_json.lux }}"
+    device_class: illuminance
+    state_class: measurement
+    unit_of_measurement: lx
+    scan_interval: 30
