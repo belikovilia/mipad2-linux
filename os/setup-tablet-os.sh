@@ -60,6 +60,7 @@ sudo install -Dm755 "$REPO_ROOT/os/bin/latte-light" /usr/local/bin/latte-light
 sudo install -Dm755 "$REPO_ROOT/os/bin/latte-touch" /usr/local/bin/latte-touch
 sudo install -Dm755 "$REPO_ROOT/os/bin/latte-usb-mode" /usr/local/bin/latte-usb-mode
 sudo install -Dm755 "$REPO_ROOT/os/bin/latte-home" /usr/local/bin/latte-home
+sudo install -Dm644 "$REPO_ROOT/os/desktop/latte-home.desktop" /usr/share/applications/latte-home.desktop
 sudo install -Dm644 "$REPO_ROOT/os/bin/latte-sidebar.js" /usr/local/bin/latte-sidebar.js
 sudo install -Dm755 "$REPO_ROOT/os/bin/latte-keyboard" /usr/local/bin/latte-keyboard
 sudo install -Dm755 "$REPO_ROOT/os/bin/latte-panel-keys" /usr/local/bin/latte-panel-keys
