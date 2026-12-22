@@ -15,7 +15,7 @@
   - **`latte-rotate`** — автоповорот экрана (`iio-sensor-proxy`) и ручной переключатель с автоматической перепривязкой тачскрина (`xinput map-to-output`);
   - **`latte-battery` / `latte-power`** — телеметрия и виджет контроллеров `bq25890` + `bq27520`;
   - **`latte-keyboard`** — ручное управление закреплённой клавиатурой через верхнюю панель Xfce;
-  - **`latte-home`** — лёгкая GTK3/WebKit2-панель для Home Assistant (привязка к 1 ядру CPU, защита от просадки напряжения);
+  - **`latte-home`** — лёгкая GTK3/WebKit2-панель для Home Assistant (аппаратная отрисовка, защита от просадки напряжения);
   - **`latte-usb-mode`** — переключение USB между `host` и `gadget` (USB Ethernet для второго монитора).
 - [`docs/`](docs/hardware-and-usb.md) — разбор железа, USB-C / PD-хабов, зарядки, BIOS и разметки eMMC на базе опыта 4PDA (`showtopic=713227`).
 
