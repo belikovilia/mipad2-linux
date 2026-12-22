@@ -9,4 +9,6 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now latte-lux
 ```
 
-В Home Assistant добавьте [`home-assistant.yaml`](home-assistant.yaml) в `configuration.yaml` и перезапустите его. Закрепите за планшетом адрес в роутере, иначе датчик отвалится при смене IP.
+**Через интерфейс:** интеграция Scrape, адрес `http://<IP планшета>:8765/`, селектор `#lux`, класс «освещённость», единица `lx`.
+
+**Через YAML:** добавьте [`home-assistant.yaml`](home-assistant.yaml) в `configuration.yaml` и перезапустите его. Закрепите за планшетом адрес в роутере, иначе датчик отвалится при смене IP.

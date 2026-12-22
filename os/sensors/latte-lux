@@ -21,16 +21,21 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 5
 
     def do_GET(self):
-        if self.path != "/illuminance":
+        # "/" is HTML for the Home Assistant Scrape integration, set up in its UI
+        html = self.path == "/"
+        if not html and self.path != "/illuminance":
             self.send_error(404)
             return
         try:
             code, body = 200, {"lux": lux()}
         except (OSError, ValueError):
             code, body = 503, {"error": "sensor unavailable"}
-        data = json.dumps(body).encode()
+        if html and code == 200:
+            data, kind = f'<html><body><p id="lux">{body["lux"]}</p></body></html>'.encode(), "text/html"
+        else:
+            data, kind = json.dumps(body).encode(), "application/json"
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
