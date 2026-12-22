@@ -2,7 +2,7 @@
 
 | Файл | Куда | Зачем |
 |---|---|---|
-| `latte-charge`, `latte-charge.service`, `90-latte-charge.rules` | `/usr/local/bin/`, `/etc/systemd/system/`, `/etc/udev/rules.d/` | Ток входа 1,5 А, если зарядка определилась как обычный USB-порт |
+| `latte-charge`, `latte-charge.service`, `90-latte-charge.rules` | `/usr/local/bin/`, `/etc/systemd/system/`, `/etc/udev/rules.d/` | Ток входа 1,5 А вместо 500 мА (зарядка принята за USB-порт) или 3,25 А (выбор самой микросхемы) |
 | `90-latte-memory.conf` | `/etc/sysctl.d/` | Раннее использование zram |
 | `latte-tuning.tmpfiles.conf` | `/etc/tmpfiles.d/latte-tuning.conf` | Защита рабочей памяти, частоты CPU и GPU |
 | `90-latte-video.conf` | добавить строку в `/etc/environment` | YouTube отдаёт H.264, который декодирует видеочип |
