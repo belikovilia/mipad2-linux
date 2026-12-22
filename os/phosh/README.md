@@ -17,5 +17,5 @@
 
 ## Звук через Bluetooth и видео
 ```bash
-sudo apt install pulseaudio-module-bluetooth gstreamer1.0-libav gstreamer1.0-plugins-bad
+sudo apt install pulseaudio-module-bluetooth gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-gl
 ```
