@@ -1,0 +1,42 @@
+#!/usr/bin/python3 -I
+"""Read-only HTTP endpoint with the ambient light level, for Home Assistant."""
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+PORT = 8765
+
+
+def lux() -> float:
+    for dev in Path("/sys/bus/iio/devices").glob("iio:device*"):
+        if (dev / "name").read_text().strip() == "als":
+            raw = float((dev / "in_illuminance_raw").read_text())
+            offset = float((dev / "in_illuminance_offset").read_text())
+            scale = float((dev / "in_illuminance_scale").read_text())
+            return round((raw + offset) * scale, 1)
+    raise OSError("no ambient light sensor")
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 5
+
+    def do_GET(self):
+        if self.path != "/illuminance":
+            self.send_error(404)
+            return
+        try:
+            code, body = 200, {"lux": lux()}
+        except (OSError, ValueError):
+            code, body = 503, {"error": "sensor unavailable"}
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

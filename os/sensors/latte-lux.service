@@ -1,0 +1,19 @@
+[Unit]
+Description=Mi Pad 2 ambient light level over HTTP (local network only)
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/latte-lux
+Restart=on-failure
+RestartSec=5
+DynamicUser=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+MemoryMax=40M
+
+[Install]
+WantedBy=multi-user.target
