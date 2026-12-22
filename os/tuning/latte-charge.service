@@ -1,0 +1,10 @@
+[Unit]
+Description=Mi Pad 2 raise the USB charge limit to 1.5 A
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/latte-charge
+
+[Install]
+WantedBy=multi-user.target

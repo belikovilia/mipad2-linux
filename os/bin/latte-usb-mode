@@ -31,7 +31,10 @@ case "${1:-status}" in
         ;;
     gadget)
         [ -n "$ROLE_PATH" ] && echo device > "$ROLE_PATH" 2>/dev/null || true
-        systemctl start latte-usb.service
+        # A computer port may not supply more than 500 mA
+        echo 500000 > /sys/class/power_supply/bq25890-charger-0/input_current_limit 2>/dev/null || true
+        # The 7.2 image masks the unit on the kernel command line
+        systemctl start latte-usb.service 2>/dev/null || /usr/local/sbin/latte-usb
         mode_status
         ;;
     *)

@@ -1,0 +1,9 @@
+#!/bin/sh
+# The PMIC reports many wall chargers as a plain USB port (SDP), so the driver
+# stops at 500 mA. Ask for 1.5 A; the BQ25890 backs off by itself if VBUS sags.
+# A computer that enumerated the USB gadget keeps the 500 mA limit.
+C=/sys/class/power_supply/bq25890-charger-0
+sleep 5
+[ "$(cat $C/online)" = 1 ] && [ "$(cat $C/input_current_limit)" = 500000 ] || exit 0
+grep -qs '^configured$' /sys/class/udc/*/state && exit 0
+echo 1500000 > $C/input_current_limit
