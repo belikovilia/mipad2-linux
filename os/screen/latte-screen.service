@@ -1,0 +1,12 @@
+[Unit]
+Description=Mi Pad 2 blank the screen with the backlight
+PartOf=gnome-session.target
+After=gnome-session.target
+
+[Service]
+ExecStart=/usr/local/bin/latte-screen
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=gnome-session.target

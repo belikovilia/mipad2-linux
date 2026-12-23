@@ -1,0 +1,16 @@
+# Same gadget as latte-usb.service, under a name that the kernel command line does
+# not mask. The PMIC driver switches the USB role by itself, so a keyboard or drive
+# in an OTG adapter does not need the gadget to be stopped.
+[Unit]
+Description=Mi Pad 2 USB network for the wired second monitor
+After=sys-kernel-config.mount
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/latte-usb
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

@@ -2,10 +2,10 @@
 # The PMIC reports many wall chargers as a plain USB port (SDP), so the driver
 # stops at 500 mA. After a replug the BQ25890 may pick 3.25 A on its own, more
 # than a 2 A charger gives. Use 1.5 A in both cases.
-# A computer that enumerated the USB gadget keeps the 500 mA limit.
+# A computer that enumerated the USB gadget gets the 500 mA limit.
 C=/sys/class/power_supply/bq25890-charger-0
 sleep 5
 [ "$(cat $C/online)" = 1 ] || exit 0
-[ "$(cat $C/input_current_limit)" != 1500000 ] || exit 0
-grep -qs '^configured$' /sys/class/udc/*/state && exit 0
-echo 1500000 > $C/input_current_limit
+limit=1500000
+grep -qs '^configured$' /sys/class/udc/*/state && limit=500000
+[ "$(cat $C/input_current_limit)" = $limit ] || echo $limit > $C/input_current_limit

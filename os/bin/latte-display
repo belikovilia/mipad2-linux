@@ -1,0 +1,189 @@
+#!/usr/bin/python3
+# Wired second monitor: shows the virtual screen that a computer shares over the
+# USB network (see docs/kubuntu-usb-display.md). Waits for the cable, asks for the
+# password once and reconnects by itself.
+import glob
+import os
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+gi.require_version("GtkVnc", "2.0")
+gi.require_version("GVnc", "1.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, GtkVnc, GVnc
+
+HOST = os.environ.get("LATTE_DISPLAY_HOST", "10.77.42.1")
+PORT = os.environ.get("LATTE_DISPLAY_PORT", "5901")
+SECRET = Path.home() / ".config" / "latte-display" / "password"
+# No cursor encodings: then the server paints the computer's mouse into the picture
+ENCODINGS = [GVnc.ConnectionEncoding.TIGHT, GVnc.ConnectionEncoding.ZRLE,
+             GVnc.ConnectionEncoding.HEXTILE, GVnc.ConnectionEncoding.COPY_RECT,
+             GVnc.ConnectionEncoding.RAW, GVnc.ConnectionEncoding.DESKTOP_RESIZE,
+             GVnc.ConnectionEncoding.TIGHT_JPEG5]
+
+
+def cable_connected() -> bool:
+    for state in glob.glob("/sys/class/udc/*/state"):
+        try:
+            if Path(state).read_text().strip() == "configured":
+                return True
+        except OSError:
+            pass
+    return False
+
+
+class Display:
+    def __init__(self, app):
+        self.vnc = None
+        self.auth_failed = False
+        self.typed = None
+        self.window = Gtk.ApplicationWindow(application=app, title="Второй экран")
+        self.stack = Gtk.Stack()
+        self.window.add(self.stack)
+
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24,
+                       valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+        self.status = Gtk.Label(justify=Gtk.Justification.CENTER)
+        self.entry = Gtk.Entry(placeholder_text="Пароль с экрана компьютера", max_length=8,
+                               no_show_all=True)
+        self.entry.connect("activate", self.password_entered)
+        self.button = Gtk.Button(label="Подключить", no_show_all=True)
+        self.button.connect("clicked", self.password_entered)
+        close = Gtk.Button(label="Закрыть")
+        close.connect("clicked", lambda *_: self.window.destroy())
+        for widget in (self.status, self.entry, self.button, close):
+            page.add(widget)
+        self.stack.add_named(page, "wait")
+
+        self.window.fullscreen()
+        self.window.show_all()
+        app.inhibit(self.window, Gtk.ApplicationInhibitFlags.IDLE, "Второй экран")
+        self.tick()
+        timer = GLib.timeout_add_seconds(2, self.tick)
+        self.window.connect("destroy", lambda *_: GLib.source_remove(timer))
+
+    def password(self):
+        if self.typed:
+            return self.typed
+        try:
+            return SECRET.read_text().strip()
+        except OSError:
+            return ""
+
+    def ask(self, text):
+        self.status.set_text(text)
+        self.entry.show()
+        self.button.show()
+        self.entry.grab_focus()
+
+    def password_entered(self, *_):
+        self.typed = self.entry.get_text().strip()
+        if self.typed:
+            self.auth_failed = False
+            self.entry.hide()
+            self.button.hide()
+            self.tick()
+
+    def tick(self):
+        if self.vnc or self.entry.get_visible():
+            return True
+        if HOST.startswith("10.77.42.") and not cable_connected():
+            self.status.set_text("Подключи планшет к компьютеру кабелем USB")
+            return True
+        if not self.password():
+            self.ask("Введи пароль, который показал компьютер")
+            return True
+        self.status.set_text("Кабель подключён.\nЗапусти на компьютере mipad2-display")
+        self.connect()
+        return True
+
+    def connect(self):
+        vnc = self.vnc = GtkVnc.Display()
+        vnc.set_scaling(True)
+        vnc.set_keyboard_grab(False)
+        vnc.set_pointer_grab(False)
+        vnc.set_shared_flag(True)
+        vnc.connect("vnc-auth-credential", self.credentials)
+        vnc.connect("vnc-auth-failure", self.failed)
+        vnc.connect("vnc-initialized", self.ready)
+        vnc.connect("vnc-disconnected", self.gone)
+        for name in ("button-press-event", "button-release-event", "motion-notify-event"):
+            vnc.connect(name, self.pointer)
+        self.stack.add_named(vnc, "screen")
+        vnc.show()
+        vnc.open_host(HOST, PORT)
+
+    def credentials(self, vnc, wanted):
+        for i in range(wanted.n_values):  # a GValueArray, not iterable
+            kind = wanted.get_nth(i)
+            if kind == GtkVnc.DisplayCredential.PASSWORD:
+                vnc.set_credential(kind, self.password())
+            elif kind == GtkVnc.DisplayCredential.CLIENTNAME:
+                vnc.set_credential(kind, "mipad2")
+
+    def failed(self, *_):
+        self.auth_failed = True
+
+    def ready(self, vnc):
+        connection = vnc.get_connection()
+        connection.set_encodings(ENCODINGS)
+        connection.connect("vnc-framebuffer-update", self.updated, vnc)
+        if self.typed:
+            SECRET.parent.mkdir(parents=True, exist_ok=True)
+            SECRET.write_text(self.typed)
+            self.typed = None
+        self.stack.set_visible_child_name("screen")
+
+    @staticmethod
+    def pointer(vnc, event):
+        # The widget takes the position from mouse motion, and a finger makes none
+        connection = vnc.get_connection()
+        if not connection or not connection.is_initialized():
+            return True
+        width, height = vnc.get_width(), vnc.get_height()
+        x = int(event.x * width / max(vnc.get_allocated_width(), 1))
+        y = int(event.y * height / max(vnc.get_allocated_height(), 1))
+        mask = 0
+        if event.type == Gdk.EventType.MOTION_NOTIFY:
+            for bit, state in ((1, Gdk.ModifierType.BUTTON1_MASK), (2, Gdk.ModifierType.BUTTON2_MASK),
+                               (4, Gdk.ModifierType.BUTTON3_MASK)):
+                if event.state & state:
+                    mask |= bit
+        elif event.type == Gdk.EventType.BUTTON_PRESS and event.button <= 3:
+            mask = 1 << (event.button - 1)
+        connection.pointer_event(mask, min(max(x, 0), width - 1), min(max(y, 0), height - 1))
+        return True
+
+    @staticmethod
+    def updated(_connection, x, y, width, height, vnc):
+        # Scaled updates leave thin lines where they meet, so draw a bit around each one
+        sx = vnc.get_allocated_width() / max(vnc.get_width(), 1)
+        sy = vnc.get_allocated_height() / max(vnc.get_height(), 1)
+        vnc.queue_draw_area(int(x * sx) - 2, int(y * sy) - 2, int(width * sx) + 5, int(height * sy) + 5)
+
+    def gone(self, vnc):
+        self.stack.set_visible_child_name("wait")
+        GLib.idle_add(vnc.destroy)
+        self.vnc = None
+        if self.auth_failed:
+            self.typed = None
+            self.ask("Пароль не подошёл. Введи тот, что показал компьютер")
+
+
+def activate(app):
+    window = app.get_active_window()
+    if window:
+        window.present()
+    else:
+        app.display = Display(app)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    GLib.set_prgname("latte-display")  # Wayland app id, matches latte-display.desktop
+    application = Gtk.Application(application_id="cc.belikov.display.Latte",
+                                  flags=Gio.ApplicationFlags.FLAGS_NONE)
+    application.connect("activate", activate)
+    application.run([])

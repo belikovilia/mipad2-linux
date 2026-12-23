@@ -1,0 +1,59 @@
+#!/bin/bash
+# Uses the Mi Pad 2 as a wired second monitor. Run on the computer
+# (Kubuntu, Plasma in a Wayland session). First run: mipad2-display setup
+set -euo pipefail
+
+CON=MiPad2
+MAC=02:77:42:00:00:01
+PC=10.77.42.1
+TABLET=10.77.42.2
+PORT=5901
+SECRET=${XDG_CONFIG_HOME:-$HOME/.config}/mipad2-display
+
+die() { echo "$*" >&2; exit 1; }
+
+setup() {
+    command -v krfb-virtualmonitor >/dev/null || sudo apt-get install -y krfb
+    # No gateway and no DNS: the computer's own network stays as it is
+    nmcli -t -f NAME connection show | grep -qx "$CON" ||
+        nmcli connection add type ethernet ifname '*' con-name "$CON" \
+            802-3-ethernet.mac-address "$MAC" \
+            ipv4.method manual ipv4.addresses "$PC/30" ipv4.never-default yes \
+            ipv6.method disabled >/dev/null
+    if systemctl is-active -q ufw 2>/dev/null; then
+        sudo ufw allow from "$TABLET" to "$PC" port "$PORT" proto tcp >/dev/null
+    fi
+    if [ ! -s "$SECRET" ]; then
+        mkdir -p "$(dirname "$SECRET")"
+        (umask 077; openssl rand -hex 4 > "$SECRET")
+    fi
+    echo "Готово. Пароль для планшета (вводится один раз): $(cat "$SECRET")"
+}
+
+start() {
+    [ "${XDG_SESSION_TYPE:-}" = wayland ] ||
+        die "Нужен сеанс Wayland: выйди из системы и на экране входа выбери «Plasma (Wayland)»."
+    [ -s "$SECRET" ] || die "Сначала выполни: $0 setup"
+    nmcli connection up "$CON" >/dev/null 2>&1 || true
+    ping -c 1 -W 3 "$TABLET" >/dev/null ||
+        die "Планшет не виден. Проверь, что кабель передаёт данные, а не только заряжает."
+    echo "Второй экран включён. Открой на планшете «Второй экран». Остановить: Ctrl+C"
+    # krfb dies if the tablet connects before the first frame is there, so start it again
+    trap 'exit 0' INT TERM
+    local fast=0 began
+    while :; do
+        began=$SECONDS
+        krfb-virtualmonitor --name MiPad2 --resolution "${1:-1440x1080}" \
+            --port "$PORT" --password "$(cat "$SECRET")" || true
+        if (( SECONDS - began < 5 )); then fast=$((fast + 1)); else fast=0; fi
+        (( fast < 5 )) || die "krfb-virtualmonitor не запускается, причина выше."
+        sleep 1
+    done
+}
+
+case "${1:-start}" in
+    setup) setup ;;
+    start) start "${2:-}" ;;
+    password) cat "$SECRET" ;;
+    *) echo "Usage: mipad2-display [setup | start [WIDTHxHEIGHT] | password]" >&2; exit 2 ;;
+esac

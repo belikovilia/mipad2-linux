@@ -1,0 +1,101 @@
+--- a/drivers/gpu/drm/i915/display/intel_display.c
++++ b/drivers/gpu/drm/i915/display/intel_display.c
+@@ -25,6 +25,7 @@
+  */
+ 
+ #include <linux/dma-resv.h>
++#include <linux/moduleparam.h>
+ #include <linux/i2c.h>
+ #include <linux/input.h>
+ #include <linux/kernel.h>
+@@ -114,6 +115,7 @@
+ #include "intel_pps.h"
+ #include "intel_psr.h"
+ #include "intel_psr_regs.h"
++#include "intel_quirks.h"
+ #include "intel_sdvo.h"
+ #include "intel_snps_phy.h"
+ #include "intel_tc.h"
+@@ -6394,6 +6396,26 @@
+ 
+ 	return ret;
+ }
++/*
++ * Xiaomi Mi Pad 2: about one in five times that the DSI pipe is enabled again it
++ * stops after the 4th frame. Nothing short of a reboot revives it. So refuse to
++ * turn it off while the system runs, user space blanks with the backlight.
++ */
++static bool latte_keep_pipe = true;
++module_param(latte_keep_pipe, bool, 0644);
++MODULE_PARM_DESC(latte_keep_pipe, "Mi Pad 2: never turn the DSI pipe off (default: true)");
++
++static bool latte_pipe_off(struct intel_display *display,
++			   const struct intel_crtc_state *old_crtc_state,
++			   const struct intel_crtc_state *new_crtc_state)
++{
++	return latte_keep_pipe && system_state == SYSTEM_RUNNING &&
++		intel_has_quirk(display, QUIRK_NO_VLV_DISP_PW_DPIO_CMN_BC_INIT) &&
++		old_crtc_state->hw.active &&
++		intel_crtc_has_type(old_crtc_state, INTEL_OUTPUT_DSI) &&
++		!(new_crtc_state->uapi.enable && new_crtc_state->uapi.active);
++}
++
+ /**
+  * intel_atomic_check - validate state object
+  * @dev: drm device
+@@ -6412,6 +6434,9 @@
+ 		return -ENODEV;
+ 
+ 	for_each_oldnew_intel_crtc_in_state(state, crtc, old_crtc_state, new_crtc_state) {
++		if (latte_pipe_off(display, old_crtc_state, new_crtc_state))
++			return -EINVAL;
++
+ 		/*
+ 		 * crtc's state no longer considered to be inherited
+ 		 * after the first userspace/client initiated commit.
+@@ -7932,7 +7957,12 @@
+ 		if ((intel_de_read(display, VLV_HDMIC) & SDVO_DETECTED || has_port) && !has_edp)
+ 			g4x_hdmi_init(display, VLV_HDMIC, PORT_C);
+ 
+-		if (display->platform.cherryview) {
++		/*
++		 * Xiaomi Mi Pad 2 has no DP/HDMI output, yet the straps report
++		 * port D. Every probe of it costs hundreds of ms of timeouts.
++		 */
++		if (display->platform.cherryview &&
++		    !intel_has_quirk(display, QUIRK_NO_VLV_DISP_PW_DPIO_CMN_BC_INIT)) {
+ 			/*
+ 			 * eDP not supported on port D,
+ 			 * so no need to worry about it
+--- a/drivers/gpu/drm/i915/display/vlv_dsi.c
++++ b/drivers/gpu/drm/i915/display/vlv_dsi.c
+@@ -53,11 +53,12 @@
+ #include "vlv_sideband.h"
+ 
+ /* return pixels in terms of txbyteclkhs */
+-static u16 txbyteclkhs(u16 pixels, int bpp, int lane_count,
++static u32 txbyteclkhs(u32 pixels, int bpp, int lane_count,
+ 		       u16 burst_mode_ratio)
+ {
+-	return DIV_ROUND_UP(DIV_ROUND_UP(pixels * bpp * burst_mode_ratio,
+-					 8 * 100), lane_count);
++	/* a whole frame of pixels does not fit in 16 bits, nor its bits in 32 */
++	return DIV_ROUND_UP((u32)DIV_ROUND_UP_ULL((u64)pixels * bpp * burst_mode_ratio,
++						  8 * 100), lane_count);
+ }
+ 
+ /* return pixels equivalent to txbyteclkhs */
+--- a/drivers/video/backlight/lp855x_bl.c
++++ b/drivers/video/backlight/lp855x_bl.c
+@@ -240,10 +240,7 @@
+ static int lp855x_bl_update_status(struct backlight_device *bl)
+ {
+ 	struct lp855x *lp = bl_get_data(bl);
+-	int brightness = bl->props.brightness;
+-
+-	if (bl->props.state & (BL_CORE_SUSPENDED | BL_CORE_FBBLANK))
+-		brightness = 0;
++	int brightness = backlight_get_brightness(bl); /* honours bl_power too */
+ 
+ 	if (lp->mode == PWM_BASED)
+ 		return lp855x_pwm_ctrl(lp, brightness,

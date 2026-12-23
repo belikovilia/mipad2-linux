@@ -1,0 +1,136 @@
+#!/usr/bin/python3
+# Screen blanking for the Mi Pad 2. The kernel never stops the panel (see
+# kernel/patches/latte-display.patch), so "off" means backlight off:
+#  - idle for org.gnome.desktop.session idle-delay seconds (0 = never), unless a video
+#    or another application inhibits it, or an external keyboard or mouse is connected;
+#  - follows the power save mode that the shell sets;
+#  - the power button turns the screen off and on;
+#  - a tap on the dark screen only wakes it, applications do not see that tap.
+import fcntl
+import glob
+import os
+import signal
+import struct
+import time
+
+from gi.repository import Gio, GLib
+
+BL_POWER = "/sys/class/backlight/lcd-backlight/bl_power"
+TOUCH = "FTSC1000:00 2808:509C"
+POWER_KEYS = ("gpio-keys", "Power Button", "Intel HID events")
+EVIOCGRAB = 0x40044590
+EVENT = struct.Struct("llHHi")
+EV_KEY, BTN_TOUCH, KEY_POWER = 1, 0x14A, 116
+DISPLAY = ("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig")
+SESSION = ("org.gnome.SessionManager", "/org/gnome/SessionManager")
+INHIBIT_IDLE = 8
+EXTERNAL_BUSES = ("0003", "0005")  # USB, Bluetooth
+
+
+class Screen:
+    def __init__(self):
+        self.dark = False
+        self.wake = False
+        self.pressed = 0.0
+        self.active = time.monotonic()
+        self.touch = []
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.session = Gio.Settings.new("org.gnome.desktop.session")
+        for path in glob.glob("/sys/class/input/event*/device/name"):
+            name = open(path).read().strip()
+            touch = name.startswith(TOUCH)
+            if not touch and name not in POWER_KEYS:
+                continue
+            fd = os.open("/dev/input/" + path.split("/")[4], os.O_RDONLY | os.O_NONBLOCK)
+            if touch:
+                self.touch.append(fd)
+            GLib.unix_fd_add_full(GLib.PRIORITY_HIGH, fd, GLib.IOCondition.IN, self.event)
+        self.bus.signal_subscribe(DISPLAY[0], "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                                  DISPLAY[1], None, 0, self.changed)
+        mode = self.call(*DISPLAY, "org.freedesktop.DBus.Properties", "Get",
+                         GLib.Variant("(ss)", (DISPLAY[0], "PowerSaveMode")))
+        self.apply(mode[0] if mode else 0)
+        GLib.timeout_add_seconds(5, self.idle)
+
+    def call(self, name, path, iface, method, args):
+        try:
+            return self.bus.call_sync(name, path, iface, method, args,
+                                      None, 0, 2000).unpack()
+        except GLib.Error as error:
+            print(method, error.message, flush=True)
+            return None
+
+    def set_mode(self, mode):
+        self.call(*DISPLAY, "org.freedesktop.DBus.Properties", "Set",
+                  GLib.Variant("(ssv)", (DISPLAY[0], "PowerSaveMode", GLib.Variant("i", mode))))
+        self.apply(mode)
+
+    def changed(self, _bus, _sender, _path, _iface, _signal, args):
+        mode = args.unpack()[1].get("PowerSaveMode")
+        if mode is not None:
+            self.apply(mode)
+
+    def apply(self, mode):
+        dark = mode != 0
+        with open(BL_POWER, "w") as f:
+            f.write("4" if dark else "0")
+        if dark != self.dark:
+            self.dark = dark
+            if dark:
+                self.grab(1)
+            elif not self.wake:
+                self.grab(0)
+
+    def grab(self, on):
+        for fd in self.touch:
+            try:
+                fcntl.ioctl(fd, EVIOCGRAB, on)
+            except OSError:
+                pass
+
+    def event(self, fd, _condition):
+        try:
+            data = os.read(fd, EVENT.size * 64)
+        except BlockingIOError:
+            return True
+        self.active = time.monotonic()
+        for _s, _us, kind, code, value in EVENT.iter_unpack(data):
+            if kind != EV_KEY:
+                continue
+            if code == KEY_POWER and value == 1 and time.monotonic() - self.pressed > 0.4:
+                self.pressed = time.monotonic()
+                self.set_mode(0 if self.dark else 3)
+            elif code == BTN_TOUCH and value == 1 and self.dark:
+                self.wake = True  # keep this tap to ourselves until the finger is lifted
+                self.set_mode(0)
+            elif code == BTN_TOUCH and value == 0 and self.wake:
+                self.wake = False
+                if not self.dark:
+                    self.grab(0)
+        return True
+
+    def idle(self):
+        delay = self.session.get_uint("idle-delay")
+        if self.dark or not delay or time.monotonic() - self.active < delay:
+            return True
+        inhibited = self.call(*SESSION, SESSION[0], "IsInhibited", GLib.Variant("(u)", (INHIBIT_IDLE,)))
+        if (inhibited and inhibited[0]) or self.external_input():
+            self.active = time.monotonic()
+        else:
+            self.set_mode(3)
+        return True
+
+    @staticmethod
+    def external_input():
+        return any(open(path).read().strip() in EXTERNAL_BUSES
+                   for path in glob.glob("/sys/class/input/event*/device/id/bustype"))
+
+
+loop = GLib.MainLoop()
+screen = Screen()
+for sig in (signal.SIGTERM, signal.SIGINT):
+    GLib.unix_signal_add(GLib.PRIORITY_HIGH, sig, loop.quit)
+try:
+    loop.run()
+finally:
+    screen.apply(0)

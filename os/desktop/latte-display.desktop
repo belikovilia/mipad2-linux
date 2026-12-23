@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Второй экран
+Comment=Планшет как монитор компьютера по кабелю USB
+Icon=video-display
+Exec=/usr/local/bin/latte-display
+Categories=Utility;
+StartupNotify=true
