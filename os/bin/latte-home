@@ -5,11 +5,6 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-# Pin WebKit worker processes to a single core to reduce power spikes under 2 GB RAM.
-if hasattr(os, "sched_getaffinity"):
-    allowed = os.sched_getaffinity(0)
-    os.sched_setaffinity(0, {2 if 2 in allowed else min(allowed)})
-
 import gi
 
 gi.require_version("Gtk", "3.0")
@@ -51,17 +46,13 @@ def policy(view, decision, kind):
 def power_warning(s: dict, now: float) -> str:
     # Empirical load guard for degraded Mi Pad 2 packs.
     if not s:
-        return "Жду свежих данных о питании."
+        return ""  # no fresh reading: do not block the panel
     mv = s.get("mv")
     if not isinstance(mv, (int, float)) or not isinstance(s.get("t"), (int, float)) or abs(now - s["t"]) > 30:
-        return "Жду свежих данных о питании."
-    pct = s.get("pct")
-    if pct is None:
-        return "Жду показаний датчика батареи."
-    if mv < 3550 or (mv < 3800 and pct <= 5):
+        return ""  # no fresh reading: do not block the panel
+    # Voltage only: the gauge percentage is not reliable on a worn pack.
+    if mv < 3200:
         return f"Батарея под нагрузкой: {mv/1000:.2f} В.\nПодключи питание и дай планшету зарядиться."
-    if s.get("online") == "1" and 0 < (s.get("limit") or 0) <= 500 and pct <= 5:
-        return "Вход USB ограничен до 500 мА, батарея почти разряжена.\nДай устройству зарядиться или проверь кабель."
     return ""
 
 
@@ -77,8 +68,8 @@ def open_web(w: Gtk.ApplicationWindow) -> None:
         sidebar, WebKit2.UserContentInjectedFrames.TOP_FRAME,
         WebKit2.UserScriptInjectionTime.START, None, None,
     ))
-    view.get_settings().set_hardware_acceleration_policy(WebKit2.HardwareAccelerationPolicy.NEVER)
-    view.get_settings().set_enable_smooth_scrolling(False)
+    view.get_settings().set_hardware_acceleration_policy(WebKit2.HardwareAccelerationPolicy.ALWAYS)
+    view.get_settings().set_enable_smooth_scrolling(True)
     view.get_settings().set_media_playback_requires_user_gesture(True)
     view.connect("decide-policy", policy)
     view.connect(
@@ -86,7 +77,7 @@ def open_web(w: Gtk.ApplicationWindow) -> None:
         lambda v, _p: w.set_title("Дом · Home Assistant" if not v.get_title() else "Дом · " + v.get_title()[:65]),
     )
     w.add(view)
-    w.maximize()
+    w.fullscreen()  # no title bar or top panel; swipe up from the bottom edge to leave
     w.show_all()
     view.load_uri(HOME)
 
@@ -124,6 +115,7 @@ def activate(app: Gtk.Application) -> None:
         if warning:
             if running[0]:
                 running[0] = False
+                w.unfullscreen()
                 child = w.get_child()
                 if child:
                     child.destroy()
@@ -160,6 +152,7 @@ def activate(app: Gtk.Application) -> None:
 
 
 if __name__ == "__main__":
+    GLib.set_prgname("latte-home")  # Wayland app id, matches latte-home.desktop
     app = Gtk.Application(application_id="cc.belikov.home.Latte", flags=Gio.ApplicationFlags.FLAGS_NONE)
     app.connect("activate", activate)
     app.run([])

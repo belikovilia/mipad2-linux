@@ -6,6 +6,7 @@
 - **[Прямая загрузка с Secure Boot, без «error 03»](docs/direct-secure-boot.md)** — подписанный образ 7.2, патч профиля ACPI, что работает и источники.
 - [`os/phosh/`](os/phosh/README.md) — настройки Phosh.
 - [`os/tuning/`](os/tuning/README.md) — ток зарядки, память, видео.
+- [Второй монитор для Kubuntu по кабелю](docs/kubuntu-usb-display.md) — [`pc/mipad2-display`](pc/mipad2-display) на компьютере и «Второй экран» на планшете.
 - [`os/sensors/`](os/sensors/README.md) — датчик освещённости для Home Assistant.
 - [Тестовый комплект USB](kernel/build-shim-usb.sh) — отдельный `EFI/ubuntu` с подписанным shim, GRUB, ядром `7.2.0-latte1` и временными модулями. Не заменяет стандартный загрузчик.
 - [`kernel/`](kernel/README.md) — бинарный патчер `DSDT.aml` (`FTSC0001` тачскрин + `PCI0.URT1` Bluetooth), initramfs-скрипт, `grub.cfg` (с `mitigations=off`, `usbcore.autosuspend=-1`, `fwsetup` для входа в BIOS) и воспроизводимая сборка standalone `LATTE72.EFI`.
@@ -15,7 +16,7 @@
   - **`latte-rotate`** — автоповорот экрана (`iio-sensor-proxy`) и ручной переключатель с автоматической перепривязкой тачскрина (`xinput map-to-output`);
   - **`latte-battery` / `latte-power`** — телеметрия и виджет контроллеров `bq25890` + `bq27520`;
   - **`latte-keyboard`** — ручное управление закреплённой клавиатурой через верхнюю панель Xfce;
-  - **`latte-home`** — лёгкая GTK3/WebKit2-панель для Home Assistant (привязка к 1 ядру CPU, защита от просадки напряжения);
+  - **`latte-home`** — лёгкая GTK3/WebKit2-панель для Home Assistant (аппаратная отрисовка, защита от просадки напряжения);
   - **`latte-usb-mode`** — переключение USB между `host` и `gadget` (USB Ethernet для второго монитора).
 - [`docs/`](docs/hardware-and-usb.md) — разбор железа, USB-C / PD-хабов, зарядки, BIOS и разметки eMMC на базе опыта 4PDA (`showtopic=713227`).
 

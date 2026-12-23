@@ -19,7 +19,7 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     iio-sensor-proxy \
     i965-va-driver vainfo \
     at-spi2-core gir1.2-atspi-2.0 libatk-adaptor onboard onboard-data \
-    thermald curl git efibootmgr zram-tools
+    thermald curl git efibootmgr zram-tools gir1.2-gtk-vnc-2.0
 
 echo "==> Installing capacitive bezel buttons hwdb (Menu / Home / Back)..."
 sudo install -Dm644 "$REPO_ROOT/firmware/udev/60-keyboard.hwdb" /etc/udev/hwdb.d/60-keyboard.hwdb
@@ -60,6 +60,7 @@ sudo install -Dm755 "$REPO_ROOT/os/bin/latte-light" /usr/local/bin/latte-light
 sudo install -Dm755 "$REPO_ROOT/os/bin/latte-touch" /usr/local/bin/latte-touch
 sudo install -Dm755 "$REPO_ROOT/os/bin/latte-usb-mode" /usr/local/bin/latte-usb-mode
 sudo install -Dm755 "$REPO_ROOT/os/bin/latte-home" /usr/local/bin/latte-home
+sudo install -Dm644 "$REPO_ROOT/os/desktop/latte-home.desktop" /usr/share/applications/latte-home.desktop
 sudo install -Dm644 "$REPO_ROOT/os/bin/latte-sidebar.js" /usr/local/bin/latte-sidebar.js
 sudo install -Dm755 "$REPO_ROOT/os/bin/latte-keyboard" /usr/local/bin/latte-keyboard
 sudo install -Dm755 "$REPO_ROOT/os/bin/latte-panel-keys" /usr/local/bin/latte-panel-keys
@@ -69,8 +70,19 @@ sudo install -Dm755 "$REPO_ROOT/os/usb-gadget/latte-usb" /usr/local/sbin/latte-u
 
 sudo install -Dm644 "$REPO_ROOT/os/power/latte-battery.service" /etc/systemd/system/latte-battery.service
 sudo install -Dm644 "$REPO_ROOT/os/usb-gadget/latte-usb.service" /etc/systemd/system/latte-usb.service
+sudo install -Dm755 "$REPO_ROOT/os/bin/latte-display" /usr/local/bin/latte-display
+sudo install -Dm644 "$REPO_ROOT/os/desktop/latte-display.desktop" /usr/share/applications/latte-display.desktop
+sudo install -Dm644 "$REPO_ROOT/os/usb-gadget/latte-usb-net.service" /etc/systemd/system/latte-usb-net.service
+
+# Needs the kernel with latte-display.patch: blanks with the backlight, the panel stays on
+sudo install -Dm755 "$REPO_ROOT/os/screen/latte-screen" /usr/local/bin/latte-screen
+sudo install -Dm644 "$REPO_ROOT/os/screen/latte-screen.service" /etc/systemd/user/latte-screen.service
+sudo install -Dm644 "$REPO_ROOT/os/screen/91-latte-screen.rules" /etc/udev/rules.d/91-latte-screen.rules
+sudo systemctl --global enable latte-screen.service
+sudo udevadm control --reload
+
 sudo systemctl daemon-reload
-sudo systemctl enable --now iio-sensor-proxy latte-battery thermald
+sudo systemctl enable --now iio-sensor-proxy latte-battery latte-usb-net thermald
 
 echo "==> Configuring Onboard screen keyboard (panel controls + RU/EN)..."
 ONBOARD_LAYOUT_DIR="$TARGET_HOME/.local/share/onboard/layouts"

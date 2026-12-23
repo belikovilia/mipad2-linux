@@ -1,34 +1,32 @@
-# Mi Pad 2 как проводной второй монитор (Kubuntu / KDE Plasma Wayland)
+# Mi Pad 2 как второй монитор по кабелю (Kubuntu / KDE Plasma Wayland)
 
-Передача картинки идёт по сети поверх USB Ethernet (`latte-usb`), без видеовхода. Планшет выступает VNC-клиентом (`xtigervncviewer`).
+Картинка идёт по сети поверх USB (`10.77.42.0/30`), это не видеовход. Компьютер создаёт виртуальный монитор (`krfb-virtualmonitor`), планшет показывает его приложением «Второй экран».
 
-## На планшете
-Переключите USB-контроллер в режим Ethernet-гаджета (`10.77.42.2/30`):
+## Что проверено
+- Планшет: картинка, касания, курсор и нагрузка проверены по Wi-Fi с тестовым VNC-сервером. Неподвижная картинка процессор не грузит, быстрая прокрутка на весь экран занимает целое ядро: для чатов, документов и логов хорошо, для видео нет.
+- С настоящим Kubuntu и кабелем пока не проверено.
+
+## Один раз на компьютере
+Нужен [`pc/mipad2-display`](../pc/mipad2-display) и сеанс **Plasma (Wayland)**: в Kubuntu 24.04 его выбирают на экране входа (пакет `plasma-workspace-wayland`).
 ```bash
-sudo latte-usb-mode gadget
+install -Dm755 pc/mipad2-display ~/.local/bin/mipad2-display
 ```
-*(Чтобы вернуть режим USB-хоста для клавиатур/флешек: `sudo latte-usb-mode host`.)*
+```bash
+~/.local/bin/mipad2-display setup
+```
+`setup` ставит `krfb`, создаёт подключение `MiPad2` без шлюза и DNS, открывает порт 5901 только для планшета (если включён `ufw`) и показывает пароль.
 
-## На ПК (Kubuntu / KDE Wayland)
-1. Установите `krfb`: `sudo apt install krfb`.
-2. Подключите планшет напрямую кабелем передачи данных (без OTG-хаба). Найдите интерфейс с MAC `02:77:42:00:00:01` через `ip -br link`.
-3. Настройте статический адрес `10.77.42.1/30` без шлюза и DNS:
-   ```bash
-   nmcli connection add type ethernet ifname ИНТЕРФЕЙС con-name MiPad2 \
-     802-3-ethernet.mac-address 02:77:42:00:00:01 \
-     ipv4.method manual ipv4.addresses 10.77.42.1/30 ipv4.never-default yes ipv6.method disabled
-   nmcli connection up MiPad2
-   ping -c 3 10.77.42.2
-   ```
-4. Ограничьте фаерволом порт TCP `5901` только для `10.77.42.2` на этом интерфейсе.
-5. Запустите виртуальный монитор с одноразовым паролем:
-   ```bash
-   password=$(openssl rand -hex 4)
-   printf '%s\n' "$password"
-   krfb-virtualmonitor --name MiPad2 --resolution 1440x1080 --port 5901 --password "$password"
-   unset password
-   ```
-6. На планшете подключитесь к `10.77.42.1::5901`:
-   ```bash
-   xtigervncviewer -FullScreen -Shared 10.77.42.1::5901
-   ```
+## Каждый раз
+1. Соедини планшет и компьютер кабелем, который передаёт данные.
+2. На компьютере: `~/.local/bin/mipad2-display`
+3. На планшете открой «Второй экран». Пароль нужен только в первый раз.
+4. Расположение экранов меняется в «Параметрах системы» → «Экраны».
+
+Другое разрешение: `mipad2-display start 2048x1536`. Забыл пароль: `mipad2-display password`. Остановить: Ctrl+C.
+
+## Ограничения
+- Порт компьютера даёт планшету до 500 мА, поэтому батарея может медленно садиться.
+- `krfb-virtualmonitor` 23.08 падает, если планшет подключился раньше первого кадра. Скрипт запускает его снова, планшет переподключается сам.
+
+## Установка на планшете
+Файлы: `os/bin/latte-display`, `os/desktop/latte-display.desktop`, `os/usb-gadget/latte-usb-net.service`; пакет `gir1.2-gtk-vnc-2.0`. Их ставит `os/setup-tablet-os.sh`.
