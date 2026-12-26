@@ -8,8 +8,13 @@ AppImage распаковывается через `--appimage-extract` в `/opt
 
 ```bash
 sudo install -m755 os/prism/latte-prism /usr/local/bin/latte-prism
-sudo install -m644 os/prism/prism-desktop.desktop /usr/local/share/applications/
-sudo rm -f /usr/local/share/applications/cc.latte.Prism.desktop   # прежний ярлык
+sudo install -m644 os/prism/PrismDesktop.desktop /usr/local/share/applications/
+sudo rm -f /usr/local/share/applications/{cc.latte.Prism,prism-desktop}.desktop   # прежние ярлыки
 ```
 
-`latte-prism` нужен из-за Phosh: закрытие только прячет окно Prism в системный трей, которого там нет, а каждый новый запуск создаёт ещё одну копию. Скрипт возвращает окно уже запущенной копии сигналом `SIGUSR1`. Нужны `xwininfo` и `xprop` из пакета `x11-utils`. Имя ярлыка совпадает с классом окна, чтобы Phosh связал их. Запуск с нуля занимает около 5 секунд.
+`latte-prism` решает две задачи:
+
+- **Чёткость и размер.** Сам Prism в сеансе Wayland включает XWayland, и Phosh растягивает его картинку вдвое. Скрипт запускает его прямо под Wayland и увеличивает в 1,75 раза (`QT_SCALE_FACTOR`), чтобы панель 4×4 занимала почти всю высоту экрана.
+- **Возврат окна.** Закрытие только прячет окно в системный трей, которого в Phosh нет, а каждый новый запуск создаёт ещё одну копию. Скрипт возвращает окно уже запущенной копии сигналом `SIGUSR1`. Открытое окно Phosh поднимает сам, для этого имя ярлыка совпадает с классом окна.
+
+Запуск с нуля занимает около 5 секунд.

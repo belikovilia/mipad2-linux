@@ -1,8 +1,7 @@
 /*
- * Phosh quick-settings plugin for the Mi Pad 2: readings beside the brightness slider.
- * On its left the light sensor, on its right the brightness and what the backlight draws.
- *
- * The plugin's own widget stays hidden. It only finds the slider in the same window.
+ * Phosh quick-settings plugin for the Mi Pad 2.
+ * The tile switches automatic brightness. A line under the brightness slider shows
+ * the light sensor on the left, the brightness and what the backlight draws on the right.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -11,15 +10,19 @@
 
 #define POINT "phosh-quick-setting-widget"
 #define BACKLIGHT "/sys/class/backlight/lcd-backlight/"
+#define SCHEMA "org.gnome.settings-daemon.plugins.power"
+#define KEY "ambient-enabled"
 /* Pairs "brightness milliwatts", one per line, in rising order; without them no power is shown */
 #define POWER_FILE "/etc/latte-backlight-power"
 
 #define LATTE_TYPE_SHADE (latte_shade_get_type ())
-G_DECLARE_FINAL_TYPE (LatteShade, latte_shade, LATTE, SHADE, GtkBin)
+G_DECLARE_FINAL_TYPE (LatteShade, latte_shade, LATTE, SHADE, GtkButton)
 
 struct _LatteShade {
-  GtkBin     parent;
+  GtkButton  parent;
+  GSettings *settings;
   GtkWidget *scale;    /* weak */
+  GtkWidget *row;      /* weak */
   GtkWidget *light;    /* weak */
   GtkWidget *screen;   /* weak */
   char      *sensor;   /* directory of the light sensor */
@@ -27,7 +30,7 @@ struct _LatteShade {
   guint      attaching;
   gboolean   reading;
 };
-G_DEFINE_DYNAMIC_TYPE (LatteShade, latte_shade, GTK_TYPE_BIN)
+G_DEFINE_DYNAMIC_TYPE (LatteShade, latte_shade, GTK_TYPE_BUTTON)
 
 
 static double
@@ -138,7 +141,7 @@ update (gpointer data)
       text = g_strdup_printf ("%d %%", percent);
     } else {
       int tenths = (int) (power / 100 + 0.5);
-      text = g_strdup_printf ("%d %%\n≈ %d,%d Вт", percent, tenths / 10, tenths % 10);
+      text = g_strdup_printf ("%d %% · ≈ %d,%d Вт", percent, tenths / 10, tenths % 10);
     }
     gtk_label_set_text (GTK_LABEL (self->screen), text);
   }
@@ -196,8 +199,8 @@ look_for_slider (GtkWidget *widget, gpointer data)
 }
 
 
-static GtkWidget *
-add_label (GtkBox *box, GtkWidget **place, int width)
+static void
+add_label (GtkBox *row, GtkWidget **place, GtkAlign side)
 {
   GtkWidget *label = gtk_label_new ("");
   PangoAttrList *attributes = pango_attr_list_new ();
@@ -205,41 +208,44 @@ add_label (GtkBox *box, GtkWidget **place, int width)
   pango_attr_list_insert (attributes, pango_attr_scale_new (0.85));
   gtk_label_set_attributes (GTK_LABEL (label), attributes);
   pango_attr_list_unref (attributes);
-  gtk_label_set_width_chars (GTK_LABEL (label), width);  /* the slider must not move as digits change */
-  gtk_label_set_justify (GTK_LABEL (label), GTK_JUSTIFY_CENTER);
-  gtk_box_pack_start (box, label, FALSE, FALSE, 0);
-  gtk_widget_show (label);
+  gtk_widget_set_halign (label, side);
+  gtk_style_context_add_class (gtk_widget_get_style_context (label), "dim-label");
+  gtk_box_pack_start (row, label, TRUE, TRUE, 0);
   *place = label;
   g_object_add_weak_pointer (G_OBJECT (label), (gpointer *) place);
-  return label;
 }
 
 
+/* The slider's own row is left alone: it stays as long as the volume slider */
 static gboolean
 attach (gpointer data)
 {
   LatteShade *self = data;
-  GtkWidget *slider = NULL, *box, *tile = gtk_widget_get_parent (GTK_WIDGET (self));
+  GtkWidget *slider = NULL, *box, *sliders;
   int position = 0;
 
   self->attaching = 0;
-  if (GTK_IS_FLOW_BOX_CHILD (tile)) {  /* no empty tile among the buttons */
-    gtk_widget_set_no_show_all (tile, TRUE);
-    gtk_widget_hide (tile);
-  }
   if (self->scale)
     return G_SOURCE_REMOVE;
   look_for_slider (gtk_widget_get_toplevel (GTK_WIDGET (self)), &slider);
   box = slider ? gtk_widget_get_parent (slider) : NULL;
-  if (!GTK_IS_BOX (box)) {
+  sliders = box ? gtk_widget_get_parent (box) : NULL;
+  if (!GTK_IS_BOX (sliders)) {
     g_warning ("latte-shade: the brightness slider is not there");
     return G_SOURCE_REMOVE;
   }
   self->scale = slider;
   g_object_add_weak_pointer (G_OBJECT (slider), (gpointer *) &self->scale);
-  gtk_container_child_get (GTK_CONTAINER (box), slider, "position", &position, NULL);
-  gtk_box_reorder_child (GTK_BOX (box), add_label (GTK_BOX (box), &self->light, 7), position);
-  add_label (GTK_BOX (box), &self->screen, 8);
+  self->row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+  g_object_add_weak_pointer (G_OBJECT (self->row), (gpointer *) &self->row);
+  gtk_widget_set_margin_start (self->row, 28);  /* past the icon */
+  gtk_widget_set_margin_end (self->row, 6);
+  add_label (GTK_BOX (self->row), &self->light, GTK_ALIGN_START);
+  add_label (GTK_BOX (self->row), &self->screen, GTK_ALIGN_END);
+  gtk_container_child_get (GTK_CONTAINER (sliders), box, "position", &position, NULL);
+  gtk_box_pack_start (GTK_BOX (sliders), self->row, FALSE, FALSE, 0);
+  gtk_box_reorder_child (GTK_BOX (sliders), self->row, position + 1);
+  gtk_widget_show_all (self->row);
   g_signal_connect_object (slider, "map", G_CALLBACK (start), self, G_CONNECT_SWAPPED);
   g_signal_connect_object (slider, "value-changed", G_CALLBACK (start), self, G_CONNECT_SWAPPED);
   start (self);
@@ -256,16 +262,24 @@ on_hierarchy_changed (LatteShade *self)
 }
 
 
+/* Blue when on, as Phosh's own tiles */
 static void
-drop_label (GtkWidget **place)
+show_state (LatteShade *self)
 {
-  GtkWidget *label = *place;
+  GtkStyleContext *style = gtk_widget_get_style_context (GTK_WIDGET (self));
 
-  if (label) {
-    g_object_remove_weak_pointer (G_OBJECT (label), (gpointer *) place);
-    *place = NULL;
-    gtk_widget_destroy (label);
-  }
+  if (g_settings_get_boolean (self->settings, KEY))
+    gtk_style_context_add_class (style, "phosh-qs-active");
+  else
+    gtk_style_context_remove_class (style, "phosh-qs-active");
+}
+
+
+static void
+on_clicked (LatteShade *self)
+{
+  if (self->settings)
+    g_settings_set_boolean (self->settings, KEY, !g_settings_get_boolean (self->settings, KEY));
 }
 
 
@@ -276,8 +290,9 @@ latte_shade_dispose (GObject *object)
 
   g_clear_handle_id (&self->timer, g_source_remove);
   g_clear_handle_id (&self->attaching, g_source_remove);
-  drop_label (&self->light);
-  drop_label (&self->screen);
+  if (self->row)
+    gtk_widget_destroy (self->row);  /* the weak pointers are cleared with it */
+  g_clear_object (&self->settings);
   if (self->scale)
     g_object_remove_weak_pointer (G_OBJECT (self->scale), (gpointer *) &self->scale);
   self->scale = NULL;
@@ -302,8 +317,26 @@ latte_shade_class_finalize (LatteShadeClass *klass)
 static void
 latte_shade_init (LatteShade *self)
 {
+  g_autoptr (GSettingsSchema) schema = NULL;
+  GtkWidget *box, *label;
+
   self->sensor = find_light_sensor ();
-  gtk_widget_set_no_show_all (GTK_WIDGET (self), TRUE);
+  box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_box_pack_start (GTK_BOX (box), gtk_image_new_from_icon_name ("display-brightness-symbolic", GTK_ICON_SIZE_BUTTON), FALSE, FALSE, 0);
+  label = gtk_label_new ("Автояркость");
+  gtk_label_set_ellipsize (GTK_LABEL (label), PANGO_ELLIPSIZE_END);
+  gtk_box_pack_start (GTK_BOX (box), label, FALSE, FALSE, 0);
+  gtk_container_add (GTK_CONTAINER (self), box);
+  gtk_widget_set_can_focus (GTK_WIDGET (self), FALSE);
+  gtk_widget_show_all (GTK_WIDGET (self));
+
+  schema = g_settings_schema_source_lookup (g_settings_schema_source_get_default (), SCHEMA, TRUE);
+  if (schema && g_settings_schema_has_key (schema, KEY)) {
+    self->settings = g_settings_new (SCHEMA);
+    g_signal_connect_object (self->settings, "changed::" KEY, G_CALLBACK (show_state), self, G_CONNECT_SWAPPED);
+    show_state (self);
+  }
+  g_signal_connect (self, "clicked", G_CALLBACK (on_clicked), NULL);
   g_signal_connect (self, "hierarchy-changed", G_CALLBACK (on_hierarchy_changed), NULL);
 }
 
