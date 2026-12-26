@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Lock screen code
+Name[ru]=Код блокировки
+Comment=A digit code for the lock screen
+Comment[ru]=Цифровой код для экрана блокировки
+Exec=/usr/local/bin/latte-pin
+Icon=passwords-app
+Categories=Utility;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

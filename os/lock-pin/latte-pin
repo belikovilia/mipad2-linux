@@ -1,0 +1,186 @@
+#!/usr/bin/python3 -I
+"""A digit code for the Phosh lock screen, separate from the password of the account.
+
+Without arguments: a window that sets, changes or removes the code.
+--check: called by PAM (see phosh.pam), reads what was typed from stdin; exit status 0 if it is the code.
+Only a salted hash is stored. Without a code the lock screen accepts the password alone, as before.
+"""
+import hashlib
+import hmac
+import json
+import os
+import pwd
+import sys
+from pathlib import Path
+
+# PAM starts this with an almost empty environment, so not $HOME
+FILE = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config/latte-pin.json"
+SHORTEST, LONGEST = 4, 12
+
+
+def digest(pin, salt):
+    return hashlib.scrypt(pin.encode(), salt=salt, n=2 ** 14, r=8, p=1).hex()
+
+
+def check(typed):
+    try:
+        saved = json.loads(FILE.read_text())
+        return hmac.compare_digest(digest(typed, bytes.fromhex(saved["salt"])), saved["hash"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def save(pin):
+    salt = os.urandom(16)
+    FILE.parent.mkdir(parents=True, exist_ok=True)
+    fresh = FILE.with_suffix(".new")
+    fresh.unlink(missing_ok=True)
+    with open(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+        json.dump({"salt": salt.hex(), "hash": digest(pin, salt)}, out)
+    fresh.replace(FILE)
+
+
+CSS = b"""
+window { background: #101a28; color: #f4f8ff; }
+headerbar { background: #101a28; border: none; box-shadow: none; min-height: 40px; }
+headerbar .title { color: #f4f8ff; }
+.head { font-size: 20px; font-weight: bold; }
+.dim { font-size: 14px; color: #a0b3c9; }
+.dots { font-size: 30px; color: #64e3bd; }
+button.key { background: #182639; color: #f4f8ff; border: none; box-shadow: none; text-shadow: none;
+             border-radius: 16px; font-size: 24px; min-width: 96px; min-height: 64px; }
+button.key:active { background: #2a3d57; }
+button.key:disabled { color: #4a5b70; }
+button.go { background: #64e3bd; color: #101a28; font-size: 17px; }
+button.go:disabled { background: #182639; color: #4a5b70; }
+button.flat { color: #a0b3c9; background: none; border: none; box-shadow: none; }
+"""
+
+
+def main():
+    import gi
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, Gio, GLib, Gtk
+
+    # Importing Gtk drops this from the process environment. Without it a second tap on
+    # the icon cannot raise the window that is already open.
+    if startup_id := os.environ.get("DESKTOP_STARTUP_ID"):
+        os.environ["DESKTOP_STARTUP_ID"] = startup_id
+
+    def label(style):
+        widget = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
+        widget.get_style_context().add_class(style)
+        return widget
+
+    class Window(Gtk.ApplicationWindow):
+        def __init__(self, app):
+            super().__init__(application=app, title="Код блокировки", default_width=480, default_height=620)
+            self.set_titlebar(Gtk.HeaderBar(title="Код блокировки", show_close_button=True))
+            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=16,
+                           halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+            self.head, self.note, self.dots = label("head"), label("dim"), label("dots")
+            self.note.set_max_width_chars(44)
+            self.note.set_size_request(-1, 66)      # the keys must not move under the finger
+            keys = Gtk.Grid(row_spacing=8, column_spacing=8, halign=Gtk.Align.CENTER)
+            for n, text in enumerate("123456789⌫0"):
+                button = self.key(text, lambda _, t=text: self.press(t))
+                keys.attach(button, n % 3, n // 3, 1, 1)
+            self.go = self.key("Дальше", lambda _: self.forward())
+            self.go.get_style_context().add_class("go")
+            keys.attach(self.go, 2, 3, 1, 1)
+            self.remove_button = Gtk.Button(label="Удалить код", halign=Gtk.Align.CENTER)
+            self.remove_button.get_style_context().add_class("flat")
+            self.remove_button.connect("clicked", lambda _: self.forget())
+            for widget in (self.head, self.note, self.dots, keys, self.remove_button):
+                page.add(widget)
+            self.add(page)
+            self.connect("key-press-event", self.keyboard)
+            self.show_all()
+            self.restart()
+
+        def key(self, text, action):
+            button = Gtk.Button(label=text, can_focus=False)
+            button.get_style_context().add_class("key")
+            button.connect("clicked", action)
+            return button
+
+        def restart(self, note=None):
+            self.typed, self.first = "", None
+            self.head.set_text("Новый код" if FILE.exists() else "Придумайте код")
+            self.note.set_text(note or f"От {SHORTEST} до {LONGEST} цифр, лучше 6. Он действует только на экране "
+                                       "блокировки, пароль учётной записи не меняется.")
+            self.show_state()
+
+        def show_state(self):
+            self.dots.set_text("●" * len(self.typed) or " ")
+            self.go.set_sensitive(len(self.typed) >= SHORTEST)
+            self.go.set_label("Дальше" if self.first is None else "Готово")
+            self.remove_button.set_sensitive(FILE.exists())
+            self.remove_button.set_opacity(1 if FILE.exists() else 0)
+
+        def press(self, text):
+            if text == "⌫":
+                self.typed = self.typed[:-1]
+            elif len(self.typed) < LONGEST:
+                self.typed += text
+            self.show_state()
+
+        def keyboard(self, _, event):
+            name = Gdk.keyval_name(event.keyval).removeprefix("KP_")
+            if name in ("Return", "Enter"):
+                self.forward()
+            elif name == "BackSpace":
+                self.press("⌫")
+            elif len(name) == 1 and name in "0123456789":
+                self.press(name)
+            else:
+                return False
+            return True
+
+        def forward(self):
+            if len(self.typed) < SHORTEST:
+                return
+            if self.first is None:
+                self.first, self.typed = self.typed, ""
+                self.head.set_text("Повторите код")
+                self.note.set_text("Тот же код ещё раз.")
+                self.show_state()
+            elif self.first != self.typed:
+                self.restart("Коды не совпали. Введите новый код ещё раз.")
+            else:
+                try:
+                    save(self.typed)
+                except OSError as error:
+                    self.restart(f"Не сохранилось: {error.strerror}")
+                    return
+                self.restart("Код сохранён. Проверьте его: нажмите замочек в шторке. "
+                             "Если что-то не так, подойдёт и пароль учётной записи.")
+
+        def forget(self):
+            FILE.unlink(missing_ok=True)
+            self.restart("Код удалён. Экран блокировки снова принимает только пароль учётной записи.")
+
+    def activate(app):
+        window = app.get_active_window()
+        if window is None:
+            provider = Gtk.CssProvider()
+            provider.load_from_data(CSS)
+            Gtk.StyleContext.add_provider_for_screen(
+                Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            window = Window(app)
+        window.present()
+
+    GLib.set_prgname("cc.latte.Pin")
+    GLib.set_application_name("Код блокировки")
+    app = Gtk.Application(application_id="cc.latte.Pin", flags=Gio.ApplicationFlags.FLAGS_NONE)
+    app.connect("activate", activate)
+    return app.run(None)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--check"]:
+        # pam_exec ends the text with a zero byte
+        text = sys.stdin.buffer.read(1024).split(b"\0")[0].decode(errors="replace")
+        sys.exit(0 if check(text) else 1)
+    sys.exit(main())
