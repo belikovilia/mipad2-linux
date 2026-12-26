@@ -1,0 +1,104 @@
+#!/usr/bin/python3
+"""Photos and videos from the file manager: `latte-viewer FILE`. The others in the folder are a swipe away."""
+import os
+import sys
+
+import gi
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gst", "1.0")
+from gi.repository import Gdk, Gio, GLib, Gst, Gtk
+
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), "/usr/local/lib/latte"]
+from latte_viewer import PHOTOS, VIDEOS, Buttons, Viewer
+
+
+class App(Gtk.Application, Buttons):
+    def __init__(self):
+        super().__init__(application_id="cc.latte.Viewer", flags=Gio.ApplicationFlags.HANDLES_OPEN)
+        self.window = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        Gst.init(None)
+        self.window = Gtk.ApplicationWindow(application=self, title="Просмотр")
+        self.window.set_icon_name("image-x-generic")
+        self.viewer = Viewer(self)
+        self.note = Gtk.Label(halign=Gtk.Align.CENTER, valign=Gtk.Align.START, margin=12, no_show_all=True)
+        self.note.get_style_context().add_class("note")
+        page = Gtk.Overlay()
+        page.add(self.viewer)
+        page.add_overlay(self.note)
+        page.set_overlay_pass_through(self.note, True)
+        page.show()
+        self.window.add(page)
+        self.window.connect("destroy", lambda _w: self.viewer.stop_film())
+        self.window.connect("key-press-event", self.key)
+        self.window.connect("window-state-event", self.on_state)
+
+    def do_activate(self):
+        """Without a file: what the camera has taken."""
+        if not self.viewer.open(None):
+            self.say("Фото и видео пока нет", 0)
+        self.show()
+
+    def do_open(self, files, _count, _hint):
+        paths = [file.get_path() for file in files if file.get_path()]
+        if not paths:
+            self.say("Этот файл открыть нельзя", 0)
+        elif len(paths) > 1:
+            self.viewer.open_files(paths, 0)
+        else:
+            path = os.path.abspath(paths[0])
+            place = os.path.dirname(path)
+            try:
+                near = [os.path.join(place, name) for name in os.listdir(place)
+                        if name.lower().endswith(PHOTOS + VIDEOS) and not name.startswith(".")]
+            except OSError:
+                near = []
+            if path not in near:
+                near.append(path)
+            near.sort(key=lambda one: GLib.utf8_collate_key_for_filename(os.path.basename(one), -1))
+            self.viewer.open_files(near, near.index(path))
+        self.show()
+
+    def show(self):
+        self.window.fullscreen()
+        self.window.present()
+
+    def on_state(self, _window, event):
+        if event.changed_mask & Gdk.WindowState.FOCUSED and not event.new_window_state & Gdk.WindowState.FOCUSED:
+            self.viewer.pause()
+        return False
+
+    def key(self, _window, event):
+        viewer = self.viewer
+        step = {Gdk.KEY_Left: -1, Gdk.KEY_Right: 1}.get(event.keyval)
+        if event.keyval == Gdk.KEY_Escape:
+            self.close_viewer()
+        elif step and 0 <= viewer.at + step < len(viewer.files):
+            viewer.turn_to(viewer.at + step)
+        elif event.keyval == Gdk.KEY_space:
+            viewer.play_or_pause()
+        else:
+            return False
+        return True
+
+    def say(self, text, seconds=3):
+        self.note.set_text(text)
+        self.note.show()
+        mark = self.note_mark = object()
+        if seconds:
+            GLib.timeout_add_seconds(seconds, lambda: self.note_mark is mark and self.note.hide() or False)
+
+    def close_viewer(self):
+        self.window.destroy()
+
+    def after_removal(self, _latest):
+        pass
+
+
+if __name__ == "__main__":
+    GLib.set_prgname("cc.latte.Viewer")
+    sys.exit(App().run(sys.argv))

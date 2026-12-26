@@ -4,10 +4,11 @@
 |---|---|---|
 | `latte-charge`, `latte-charge.service`, `90-latte-charge.rules` | `/usr/local/bin/`, `/etc/systemd/system/`, `/etc/udev/rules.d/` | Ток входа 1,5 А вместо 500 мА (зарядка принята за USB-порт) или 3,25 А (выбор самой микросхемы) |
 | `90-latte-memory.conf` | `/etc/sysctl.d/` | Раннее использование zram |
+| `earlyoom` | `/etc/default/earlyoom` (`sudo apt install earlyoom`) | При нехватке памяти закрывает тяжёлую вкладку или программу, а не всю оболочку |
 | `latte-tuning.tmpfiles.conf` | `/etc/tmpfiles.d/latte-tuning.conf` | Защита рабочей памяти, частоты CPU и GPU |
 | `90-latte-video.conf` | добавить строку в `/etc/environment` | YouTube отдаёт H.264, который декодирует видеочип |
 
-В `/etc/default/zramswap`: `ALGO=zstd`, `PERCENT=100`. Включите `latte-charge.service` и перезагрузите планшет.
+В `/etc/default/zramswap`: `ALGO=zstd`, `PERCENT=150`. При сбое 26.12.2026 1,9 ГБ подкачки занимали 147 МБ, но место кончилось, и ядро закрыло Phosh со всеми программами. `zram` здесь встроен в ядро, поэтому `systemctl restart zramswap` не работает: новый размер действует после перезагрузки. Включите `latte-charge.service` и перезагрузите планшет.
 
 Замеры на одном планшете 22.12.2026:
 - ток входа 500 → 1500 мА: в простое батарея получает около 820 мА, вход 5,0 В;

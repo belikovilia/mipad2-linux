@@ -1,0 +1,2 @@
+# Memory runs out on 2 GB: close the heaviest page or program, never the shell itself
+EARLYOOM_ARGS="-r 0 -m 6,3 -s 35,20 --prefer '(^|/)(WebKitWebProces|epiphany|loupe|glycin.*)$' --avoid '(^|/)(phosh|phoc|gnome-session.*|gsd-.*|latte-.*|phosh-osk-stub|Xorg|xfce4-session|xfwm4|lightdm.*|sshd|systemd.*|dbus-daemon|pulseaudio|NetworkManager|wpa_supplicant)$'"

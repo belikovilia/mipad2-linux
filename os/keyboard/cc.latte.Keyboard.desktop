@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Keyboard
+Name[ru]=Клавиатура
+Comment=On-screen keyboard settings
+Comment[ru]=Настройки экранной клавиатуры
+Exec=/usr/local/bin/latte-keyboard-settings
+Icon=preferences-desktop-keyboard
+Categories=Settings;
+X-Purism-FormFactor=Workstation;Mobile;
