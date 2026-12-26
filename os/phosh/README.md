@@ -5,6 +5,7 @@
 | Файл | Куда |
 |---|---|
 | `phoc.ini` | `/etc/phosh/phoc.ini` |
+| `latte-oom.conf` | `/etc/systemd/user/sm.puri.Phosh.service.d/latte-oom.conf` |
 | `95-phosh.conf` | `/etc/lightdm/lightdm.conf.d/95-phosh.conf` |
 | `10-xfce-only.conf` | `~/.config/systemd/user/latte-onboard.service.d/` и `latte-rotate.service.d/` |
 
