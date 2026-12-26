@@ -143,8 +143,11 @@ def _window_drag():
     Dashboard._start_window_move = begin
     Dashboard._manual_move_to = move_to
     Dashboard._end_manual_move = end
-    Dashboard._in_move_zone = lambda self, x, y: (
-        x > self.width() - RESIZE_MARGIN or y > self.height() - RESIZE_MARGIN)
+    # Dragging the left or top edge added columns and rows; a finger does that by accident.
+    # Every edge moves the panel now, and the grid is set in Prism's config only.
+    dashboard.RESIZE_MARGIN = -1
+    Dashboard._in_move_zone = lambda self, x, y: not (
+        RESIZE_MARGIN <= x <= self.width() - RESIZE_MARGIN and RESIZE_MARGIN <= y <= self.height() - RESIZE_MARGIN)
 
     def panel(button):
         widget = button
