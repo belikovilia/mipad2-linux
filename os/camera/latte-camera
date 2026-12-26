@@ -1,45 +1,692 @@
 #!/usr/bin/python3
-"""Camera app for the Mi Pad 2: preview, photos, front and back camera, focus on tap."""
+"""Camera app for the Mi Pad 2: photos and videos with the front and back camera, focus on tap."""
+import glob
+import json
+import math
 import os
+import shutil
 import sys
 import threading
 import time
 
+import cairo
 import gi
 
 gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gst", "1.0")
-from gi.repository import Gdk, Gio, GLib, Gst, Gtk
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gst, Gtk
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), "/usr/local/lib/latte"]
 import latte_camera
 
 FRONT, BACK = "ov5693", "t4ka3"
-CSS = b"""
+CSS = """
 window, .stage { background: #000; }
-.shot { min-width: 76px; min-height: 76px; border-radius: 38px; background: #fff; border: 5px solid #888; }
-.shot:active { background: #bbb; }
-.side { min-width: 60px; min-height: 60px; border-radius: 30px; background: rgba(60,60,60,.85); color: #fff; border: none; }
-.note { color: #fff; background: rgba(0,0,0,.6); border-radius: 12px; padding: 10px 16px; }
-"""
+.bar { padding: 16px 12px; }
+.bar button { background: none; border: none; box-shadow: none; padding: 0; min-width: 56px; min-height: 56px;
+  border-radius: 40px; }
+.bar button.round, .modes { background: rgba(40,40,42,.6); }
+.bar button:active { background: rgba(120,120,124,.7); }
+.modes { border-radius: 28px; padding: 4px; }
+.bar .modes button { min-width: 48px; min-height: 48px; background: none; }
+.bar .modes button:checked { background: #fff; }
+.card { background: rgba(28,28,30,.86); border-radius: 22px; padding: 8px 16px; }
+.card label { color: #fff; font-size: 15px; }
+.card button, .tune button { background: #48484a; color: #fff; border: none; box-shadow: none; text-shadow: none;
+  min-height: 34px; min-width: 34px; padding: 2px 10px; border-radius: 19px; }
+.card button:checked, .tune button:checked { background: #fff; }
+.card button:checked label, .tune button:checked label { color: #000; }
+.card button label { font-size: 14px; }
+.card switch { background: #48484a; border: none; }
+.card switch:checked { background: #30d158; }
+.tune { background: rgba(28,28,30,.88); border-radius: 18px; padding: 12px; }
+.tune label { color: #fff; font-size: 14px; }
+.tune scale trough { min-height: 6px; background: #5a5a5e; border: none; }
+.tune scale slider { min-width: 28px; min-height: 28px; background: #fff; }
+.note { color: #fff; background: rgba(0,0,0,.6); border-radius: 18px; padding: 8px 18px; font-size: 15px; }
+.count { color: #fff; font-size: 140px; font-weight: bold; text-shadow: 0 2px 12px rgba(0,0,0,.7); }
+.clock { color: #fff; background: #d9302a; border-radius: 16px; padding: 5px 14px; font-size: 16px; font-weight: bold; }
+""".encode()
+SAVED = os.path.join(GLib.get_user_config_dir(), "latte-camera.json")
+SLIDERS = (("brightness", "Яркость"), ("contrast", "Контраст"), ("saturation", "Насыщенность"),
+           ("warmth", "Теплота"), ("sharpness", "Резкость фото"))
+# What can be chosen in the settings; the first value is the default
+CHOICES = {"delay": (0, 3, 10), "effect": ("fly", "flash", "none"), "size": ("1280x960", "1600x1200"),
+           "click": (True, False), "voice": (True, False), "grid": (False, True)}
+SHUTTER = "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga"
+BAR = 104          # room for the buttons
+FLY, FLASH = 0.45, 0.16  # seconds
+ENOUGH = 300 << 20  # bytes that must stay free while recording
 # Turn of the picture for each way the tablet is held (iio-sensor-proxy names). The panel is a
 # portrait one ("normal"), the sensors lie the long way, and the front one looks the other way.
 TURN = {BACK: {"right-up": 0, "normal": 90, "left-up": 180, "bottom-up": 270},
         FRONT: {"right-up": 0, "normal": 270, "left-up": 180, "bottom-up": 90}}
 
 
+def folder(video):
+    """Where the photos or the videos go, and the same for people to read."""
+    kind = GLib.UserDirectory.DIRECTORY_VIDEOS if video else GLib.UserDirectory.DIRECTORY_PICTURES
+    parent = GLib.get_user_special_dir(kind) or GLib.get_home_dir()
+    return os.path.join(parent, "Камера"), f"{os.path.basename(parent)} → Камера"
+
+
+def new_file(video):
+    place = folder(video)[0]
+    os.makedirs(place, exist_ok=True)
+    name = os.path.join(place, time.strftime("%Y-%m-%d_%H-%M-%S"))
+    end, copy = ".mp4" if video else ".jpg", 2
+    path = name + end
+    while os.path.exists(path):  # another one in the same second
+        path, copy = f"{name}_{copy}{end}", copy + 1
+    return path
+
+
+def launch(path, app):
+    """Open with a program that suits it: the default for photos may well be a drawing program."""
+    uri = GLib.filename_to_uri(path)
+    try:
+        info = Gio.DesktopAppInfo.new(app)
+    except TypeError:
+        info = None
+    if info:
+        info.launch_uris([uri], None)
+    else:
+        Gio.AppInfo.launch_default_for_uri(uri, None)
+
+
+def rounded(context, x, y, width, height, radius):
+    context.new_sub_path()
+    for n, (cx, cy) in enumerate(((x + width - radius, y + radius), (x + width - radius, y + height - radius),
+                                  (x + radius, y + height - radius), (x + radius, y + radius))):
+        context.arc(cx, cy, radius, (n - 1) * math.pi / 2, n * math.pi / 2)
+    context.close_path()
+
+
+def draw_flip(context, _app):
+    """Two arrows chasing each other."""
+    context.set_line_width(2.2)
+    for start in (0, math.pi):
+        context.save()
+        context.rotate(start)
+        end = math.radians(338)
+        context.arc(0, 0, 11, math.radians(195), end)
+        context.stroke()
+        context.translate(11 * math.cos(end), 11 * math.sin(end))
+        context.rotate(end + math.pi / 2)
+        context.move_to(5, 0)
+        context.line_to(-3, -5)
+        context.line_to(-3, 5)
+        context.fill()
+        context.restore()
+
+
+def draw_tune(context, _app):
+    context.set_line_width(2.2)
+    for y, knob in ((-7, 5), (0, -5), (7, 2)):
+        context.move_to(-11, y)
+        context.line_to(11, y)
+        context.stroke()
+        context.arc(knob, y, 3.4, 0, 2 * math.pi)
+        context.fill()
+
+
+def draw_photo(context, _app):
+    context.set_fill_rule(cairo.FillRule.EVEN_ODD)
+    rounded(context, -11, -7, 22, 16, 3)
+    context.new_sub_path()
+    context.arc(0, 1, 4.5, 0, 2 * math.pi)
+    context.fill()
+    rounded(context, -5, -10, 10, 5, 2)
+    context.fill()
+
+
+def draw_video(context, _app):
+    rounded(context, -11, -7, 15, 14, 3)
+    context.fill()
+    context.move_to(5, -1.5)
+    context.line_to(11, -6)
+    context.line_to(11, 6)
+    context.line_to(5, 1.5)
+    context.fill()
+
+
+def draw_shutter(context, app):
+    context.set_line_width(4)
+    context.arc(0, 0, 35, 0, 2 * math.pi)
+    context.stroke()
+    if app.video:
+        context.set_source_rgb(0.92, 0.2, 0.18)
+    if app.recorder:
+        rounded(context, -13, -13, 26, 26, 6)
+    else:
+        context.arc(0, 0, 29, 0, 2 * math.pi)
+    context.fill()
+
+
+def draw_last(context, app):
+    """The latest photo or video, as on a phone."""
+    if app.thumb is None:
+        return
+    context.save()
+    context.arc(0, 0, 28, 0, 2 * math.pi)
+    context.clip()
+    across, down = app.thumb.get_width(), app.thumb.get_height()
+    scale = 56 / min(across, down)
+    context.scale(scale, scale)
+    context.set_source_surface(app.thumb, -across / 2, -down / 2)
+    context.paint()
+    context.restore()
+    context.set_source_rgb(1, 1, 1)
+    if app.thumb_video:
+        context.move_to(-5, -8)
+        context.line_to(9, 0)
+        context.line_to(-5, 8)
+        context.fill()
+    context.set_line_width(2)
+    context.arc(0, 0, 27, 0, 2 * math.pi)
+    context.stroke()
+
+
+def draw_back(context, _app):
+    context.set_line_width(2.6)
+    context.move_to(4, -9)
+    context.line_to(-5, 0)
+    context.line_to(4, 9)
+    context.stroke()
+
+
+def draw_bin(context, _app):
+    context.set_line_width(2)
+    context.move_to(-10, -7)
+    context.line_to(10, -7)
+    context.move_to(-3.5, -10)
+    context.line_to(3.5, -10)
+    context.move_to(-7.5, -7)
+    context.line_to(-6, 10)
+    context.line_to(6, 10)
+    context.line_to(7.5, -7)
+    for x in (-2.5, 2.5):
+        context.move_to(x, -2)
+        context.line_to(x, 6)
+    context.stroke()
+
+
+class Viewer(Gtk.Overlay):
+    """The photos and videos over the camera: opens at once, swipe for the others, tap plays a video.
+    Loupe takes seconds here, and its sandbox runs out of memory."""
+
+    def __init__(self, app):
+        super().__init__(no_show_all=True)
+        self.app = app
+        self.files, self.at, self.pictures = [], 0, {}
+        self.shift, self.grab, self.playing = 0, None, False
+        self.player = self.film = self.quick = None
+        self.waiting = False
+        self.area = Gtk.DrawingArea()
+        self.area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK
+                             | Gdk.EventMask.BUTTON_MOTION_MASK)
+        self.area.connect("draw", self.draw)
+        self.area.connect("button-press-event", self.pressed)
+        self.area.connect("motion-notify-event", self.dragged)
+        self.area.connect("button-release-event", self.released)
+        self.area.connect("size-allocate", self.resized)
+        self.size = None
+        self.add(self.area)
+        back = app.button(draw_back, "round", "Назад к камере", lambda _b: app.close_viewer())
+        remove = app.button(draw_bin, "round", "Удалить", lambda _b: self.remove_file())
+        for button, side in ((back, Gtk.Align.START), (remove, Gtk.Align.END)):
+            box = Gtk.Box(halign=side, valign=Gtk.Align.START)
+            box.get_style_context().add_class("bar")
+            box.add(button)
+            box.show_all()
+            self.add_overlay(box)
+        self.area.show()
+
+    def open(self, quick):
+        """`quick` is a small copy of the latest one, shown until the file is read."""
+        found = [path for video, end in ((False, "*.jpg"), (True, "*.mp4"))
+                 for path in glob.glob(os.path.join(folder(video)[0], end))]
+        self.files = sorted(found, key=os.path.getmtime)
+        if not self.files:
+            return False
+        self.at, self.shift, self.quick, self.waiting = len(self.files) - 1, 0, quick, False
+        self.show()
+        self.turn_to(self.at)
+        return True
+
+    def wait(self, quick):
+        """The latest one is still being written: its small copy meanwhile."""
+        self.stop_film()
+        self.pictures.clear()
+        self.files, self.at, self.shift, self.quick, self.waiting = [], 0, 0, quick, True
+        self.show()
+        self.area.queue_draw()
+
+    def close(self):
+        self.waiting = False
+        self.stop_film()
+        self.pictures.clear()
+        self.quick = None
+        self.hide()
+
+    def resized(self, _area, space):
+        if self.size != (space.width, space.height):
+            self.size = space.width, space.height
+            self.pictures.clear()
+            if self.get_visible() and self.files:
+                GLib.idle_add(self.load_around)
+
+    def turn_to(self, at):
+        self.at = at
+        self.stop_film()
+        if self.files[at].endswith(".mp4"):
+            self.start_film(self.files[at])
+        self.load_around()
+        self.area.queue_draw()
+
+    def load_around(self):
+        """This one and its neighbours, read aside so that the finger is never kept waiting."""
+        if not self.size or self.size[0] < 50:
+            return False
+        near = [self.files[n] for n in (self.at, self.at - 1, self.at + 1) if 0 <= n < len(self.files)]
+        for path in set(self.pictures) - set(near):
+            del self.pictures[path]
+        missing = [path for path in near if path not in self.pictures and path.endswith(".jpg")]
+        for path in missing:
+            self.pictures[path] = None
+        factor, size = self.area.get_scale_factor(), self.size
+
+        def run():
+            for path in missing:
+                try:
+                    picture = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, size[0] * factor, size[1] * factor, True)
+                except GLib.Error:
+                    picture = False
+                GLib.idle_add(ready, path, picture)
+
+        def ready(path, picture):
+            if path in self.pictures and size == self.size:
+                self.pictures[path] = picture and Gdk.cairo_surface_create_from_pixbuf(picture, factor, None)
+                self.area.queue_draw()
+            return False
+
+        if missing:
+            threading.Thread(target=run, daemon=True).start()
+        return False
+
+    def draw(self, area, context):
+        width, height = area.get_allocated_width(), area.get_allocated_height()
+        context.set_source_rgb(0, 0, 0)
+        context.paint()
+        if self.waiting:
+            self.draw_picture(context, self.quick, width, height)
+        for step in (-1, 0, 1):
+            left = self.shift + step * (width + 24)
+            if 0 <= self.at + step < len(self.files) and -width < left < width:
+                context.save()
+                context.translate(left, 0)
+                self.draw_one(context, self.files[self.at + step], step == 0, width, height)
+                context.restore()
+
+    def draw_picture(self, context, picture, width, height):
+        factor = picture.get_device_scale()[0]  # one that fits is copied dot for dot
+        across, down = picture.get_width() / factor, picture.get_height() / factor
+        scale = min(width / across, height / down)
+        context.save()
+        context.translate((width - across * scale) / 2, (height - down * scale) / 2)
+        context.scale(scale, scale)
+        context.set_source_surface(picture)
+        context.get_source().set_filter(cairo.Filter.FAST if factor > 1 or self.playing else cairo.Filter.GOOD)
+        context.paint()
+        context.restore()
+
+    def draw_one(self, context, path, current, width, height):
+        video = path.endswith(".mp4")
+        picture = self.film if video and current else self.pictures.get(path)
+        if not picture and current and self.at == len(self.files) - 1 and picture is not False:
+            picture = self.quick
+        if picture:
+            self.draw_picture(context, picture, width, height)
+        elif picture is False:
+            context.set_source_rgb(0.7, 0.7, 0.7)
+            context.set_font_size(18)
+            context.move_to(width / 2 - 90, height / 2)
+            context.show_text("Файл не читается")
+        if video and not (current and self.playing):
+            context.set_source_rgba(0, 0, 0, 0.5)
+            context.arc(width / 2, height / 2, 40, 0, 2 * math.pi)
+            context.fill()
+            context.set_source_rgb(1, 1, 1)
+            context.move_to(width / 2 - 11, height / 2 - 18)
+            context.line_to(width / 2 + 20, height / 2)
+            context.line_to(width / 2 - 11, height / 2 + 18)
+            context.fill()
+
+    # Fingers
+
+    def pressed(self, _area, event):
+        if not self.files:
+            return True
+        self.grab = event.x, self.shift, time.monotonic()
+        return True
+
+    def dragged(self, _area, event):
+        if self.grab:
+            self.shift = self.grab[1] + event.x - self.grab[0]
+            if self.shift > 0 and self.at == 0 or self.shift < 0 and self.at == len(self.files) - 1:
+                self.shift /= 3  # nothing further
+            self.area.queue_draw()
+        return True
+
+    def released(self, _area, event):
+        if not self.grab:
+            return True
+        way, spent = event.x - self.grab[0], time.monotonic() - self.grab[2]
+        self.grab = None
+        if abs(way) < 10 and spent < 0.6:
+            self.shift = 0
+            self.play_or_pause()
+            return True
+        width = self.area.get_allocated_width()
+        step = -1 if way > 0 else 1
+        if (abs(way) > width / 4 or abs(way) > 40 and spent < 0.35) and 0 <= self.at + step < len(self.files):
+            self.shift += step * (width + 24)
+            self.turn_to(self.at + step)
+        self.settle()
+        return True
+
+    def settle(self):
+        """Glide to the middle."""
+        begin, start = self.shift, time.monotonic()
+
+        def tick(_area, _clock):
+            if self.grab:
+                return GLib.SOURCE_REMOVE
+            part = min(1, (time.monotonic() - start) / 0.22)
+            self.shift = begin * (1 - part) ** 3
+            self.area.queue_draw()
+            return part < 1
+
+        self.area.add_tick_callback(tick)
+
+    def remove_file(self):
+        if not self.files:
+            return
+        path = self.files[self.at]
+        try:
+            Gio.File.new_for_path(path).trash(None)
+        except GLib.Error as error:
+            self.app.say(f"Не удалилось: {error.message}")
+            return
+        self.app.say("Перенесено в корзину", 2)
+        self.quick = None
+        del self.files[self.at]
+        self.app.after_removal(self.files[-1] if self.files else None)
+        if self.files:
+            self.turn_to(min(self.at, len(self.files) - 1))
+        else:
+            self.app.close_viewer()
+
+    # Video
+
+    def start_film(self, path):
+        self.player = player = Gst.ElementFactory.make("playbin")
+        sink = Gst.parse_bin_from_description(
+            "videoconvert ! videoscale method=nearest-neighbour ! video/x-raw,format=BGRx,width=(int)[1,1024],"
+            "height=(int)[1,1024],pixel-aspect-ratio=1/1 ! videoflip video-direction=auto "
+            "! appsink name=out emit-signals=true max-buffers=1 drop=true", True)
+        out = sink.get_by_name("out")
+        for signal, pull in (("new-preroll", "pull-preroll"), ("new-sample", "pull-sample")):
+            out.connect(signal, self.frame, pull, player)
+        player.set_property("video-sink", sink)
+        player.set_property("uri", GLib.filename_to_uri(path))
+        bus = player.get_bus()
+        bus.add_signal_watch()
+        bus.connect("message::eos", lambda *_: self.film_ended(player))
+        bus.connect("message::error", lambda _b, m: self.app.say("Видео не читается: " + m.parse_error()[0].message))
+        player.set_state(Gst.State.PAUSED)
+
+    def frame(self, sink, pull, player):
+        picture = to_surface(sink.emit(pull))
+
+        def put():
+            if player is self.player:
+                self.film = picture
+                self.area.queue_draw()
+            return False
+
+        GLib.idle_add(put)
+        return Gst.FlowReturn.OK
+
+    def play_or_pause(self):
+        if self.player:
+            self.playing = not self.playing
+            self.player.set_state(Gst.State.PLAYING if self.playing else Gst.State.PAUSED)
+            self.area.queue_draw()
+
+    def pause(self):
+        if self.playing:
+            self.play_or_pause()
+
+    def film_ended(self, player):
+        if player is self.player:
+            self.pause()
+            player.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT, 0)
+
+    def stop_film(self):
+        player, self.player, self.film, self.playing = self.player, None, None, False
+        if player:
+            player.get_bus().remove_signal_watch()
+            player.set_state(Gst.State.NULL)
+
+
+def to_surface(sample):
+    shape, buffer = sample.get_caps().get_structure(0), sample.get_buffer()
+    width, height = shape.get_value("width"), shape.get_value("height")
+    data = bytearray(buffer.extract_dup(0, buffer.get_size()))
+    return cairo.ImageSurface.create_for_data(data, cairo.Format.RGB24, width, height, width * 4)
+
+
+class Click:
+    """The sound of the shutter, kept ready so that it comes with the press."""
+
+    def __init__(self):
+        self.pipeline = None
+        if os.path.exists(SHUTTER):
+            self.pipeline = Gst.parse_launch(
+                f"filesrc location={SHUTTER} ! oggdemux ! vorbisdec ! audioconvert ! audioresample ! pulsesink")
+
+    def ready(self):
+        if self.pipeline:
+            self.pipeline.set_state(Gst.State.PAUSED)
+
+    def play(self):
+        if self.pipeline:
+            self.pipeline.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH, 0)
+            self.pipeline.set_state(Gst.State.PLAYING)
+
+    def rest(self):
+        if self.pipeline:
+            self.pipeline.set_state(Gst.State.NULL)
+
+
 class App(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="cc.latte.Camera")
-        self.window = self.camera = None
+        self.window = self.camera = self.recorder = self.click = None
         self.sensor = BACK
+        self.video = self.closing = False
         self.orientation = "right-up"
-        self.busy = False
+        self.busy = self.saving = self.opening = False
         self.in_front = True
         self.wanted = []  # buttons pressed while the camera was focusing or saving
-        self.last = None
-        self.tries = 0
+        self.last = self.thumb = None
+        self.thumb_video = self.told = False
+        self.effect = self.mark = None
+        self.tries, self.stuck = 0, False
+        self.look, self.counting = latte_camera.Look(), 0
+        self.chosen = {name: values[0] for name, values in CHOICES.items()}
+        self.load()
+
+    # Settings -----------------------------------------------------------------
+
+    def load(self):
+        try:
+            with open(SAVED) as file:
+                saved = json.load(file)
+            for name, _ in SLIDERS:
+                setattr(self.look, name, max(-1.0, min(1.0, float(saved.get(name, 0)))))
+            self.look.mirror = bool(saved.get("mirror", False))
+            for name, values in CHOICES.items():
+                if saved.get(name) in values:
+                    self.chosen[name] = saved[name]
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+
+    def store(self):
+        values = {name: round(getattr(self.look, name), 2) for name, _ in SLIDERS}
+        try:
+            os.makedirs(os.path.dirname(SAVED), exist_ok=True)
+            with open(SAVED, "w") as file:
+                json.dump({**values, "mirror": self.look.mirror, **self.chosen}, file)
+        except OSError as error:
+            self.say(f"Настройки не сохранились: {error.strerror}")
+
+    def make_sheet(self):
+        """A small card with what matters for the chosen mode."""
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, no_show_all=True)
+        card.get_style_context().add_class("card")
+        colours, place = Gtk.Button(label="Настроить"), Gtk.Button(label="Открыть")
+        colours.connect("clicked", lambda _b: self.toggle(self.tune, self.sheet))
+        place.connect("clicked", self.open_folder)
+        self.rows = []
+        for video, name, control in (
+                (False, "Таймер", self.choice("delay", ("Нет", "3 с", "10 с"))),
+                (False, "Эффект", self.choice("effect", ("Полёт", "Вспышка", "Нет"))),
+                (False, "Звук затвора", self.switch_for("click")),
+                (False, "Зеркальное селфи", self.switch_for("mirror")),
+                (True, "Размер", self.choice("size", ("1280×960", "1600×1200"))),
+                (True, "Звук", self.switch_for("voice")),
+                (None, "Сетка", self.switch_for("grid")),
+                (None, "Цвет", colours),
+                (None, "Папка", place)):
+            row = Gtk.Box(spacing=24)
+            row.set_size_request(320, 50)
+            row.pack_start(Gtk.Label(label=name, xalign=0), True, True, 0)
+            control.set_valign(Gtk.Align.CENTER)
+            control.get_accessible().set_name(name)
+            row.add(control)
+            row.show_all()
+            card.add(row)
+            self.rows.append((video, row))
+        card.set_halign(Gtk.Align.END)
+        card.set_valign(Gtk.Align.START)
+        self.fit_sheet()
+        return card
+
+    def fit_sheet(self):
+        for video, row in self.rows:
+            row.set_visible(video is None or video == self.video)
+
+    def open_folder(self, _button):
+        place = folder(self.video)[0]
+        os.makedirs(place, exist_ok=True)
+        launch(place, "org.gnome.Nautilus.desktop")
+
+    def choice(self, name, titles):
+        box, first = Gtk.Box(spacing=4), None
+        for value, title in zip(CHOICES[name], titles):
+            button = Gtk.RadioButton.new_with_label_from_widget(first, title)
+            first = first or button
+            button.set_mode(False)
+            button.set_active(value == self.chosen[name])
+            button.connect("toggled", lambda b, v: b.get_active() and self.choose(name, v), value)
+            box.add(button)
+        return box
+
+    def switch_for(self, name):
+        switch = Gtk.Switch(active=self.look.mirror if name == "mirror" else self.chosen[name])
+        switch.connect("notify::active", lambda s, _p: self.choose(name, s.get_active()))
+        return switch
+
+    def choose(self, name, value):
+        if name == "mirror":
+            self.look.mirror = value
+        else:
+            self.chosen[name] = value
+        self.store()
+        self.stage.queue_draw()
+
+    def make_tune(self):
+        """One slider under the picture, and what it changes."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, no_show_all=True)
+        box.get_style_context().add_class("tune")
+        names, first = Gtk.Box(spacing=6), None
+        self.tuned = SLIDERS[0][0]
+        for name, title in SLIDERS:
+            button = Gtk.RadioButton.new_with_label_from_widget(first, title)
+            first = first or button
+            button.set_mode(False)
+            button.connect("toggled", lambda b, n: b.get_active() and self.tune_what(n), name)
+            names.add(button)
+        reset = Gtk.Button(label="Сбросить всё")
+        reset.connect("clicked", self.reset)
+        names.pack_end(reset, False, False, 0)
+        row = Gtk.Box(spacing=12)
+        self.slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -100, 100, 5)
+        self.slider.set_draw_value(False)
+        self.slider.set_has_origin(False)
+        self.slider.set_size_request(-1, 44)
+        self.slider.add_mark(0, Gtk.PositionType.BOTTOM, None)
+        self.slider.set_value(0)
+        self.value = Gtk.Label(label="0", width_chars=5)
+        self.slider.connect("value-changed", self.moved)
+        self.tune_what(self.tuned)
+        row.pack_start(self.slider, True, True, 0)
+        row.add(self.value)
+        box.add(names)
+        box.add(row)
+        names.show_all()
+        row.show_all()
+        box.set_halign(Gtk.Align.CENTER)
+        box.set_valign(Gtk.Align.END)
+        return box
+
+    def tune_what(self, name):
+        self.tuned = name
+        self.slider.set_value(round(getattr(self.look, name) * 100))
+        self.moved(self.slider)
+
+    def moved(self, slider):
+        value = slider.get_value() / 100
+        value = 0.0 if abs(value) < 0.08 else value  # easy to find the middle again
+        self.value.set_text(f"{round(value * 100):+d}" if value else "0")
+        if value != getattr(self.look, self.tuned):
+            setattr(self.look, self.tuned, value)
+            self.colour()
+            self.store()
+
+    def reset(self, _button):
+        for name, _ in SLIDERS:
+            setattr(self.look, name, 0.0)
+        self.slider.set_value(0)
+        self.colour()
+        self.store()
+
+    def colour(self):
+        """The same colours on the screen as in the photo."""
+        if self.camera:
+            values = latte_camera.balance(self.look, self.camera.auto.dark)
+            for name, value in values.items():
+                if abs(self.tone.get_property(name) - value) > 0.01:
+                    self.tone.set_property(name, value)
+            if self.recorder:
+                self.recorder.colour(values)
+        return False
+
+    # Window -------------------------------------------------------------------
 
     def do_activate(self):
         if self.window:
@@ -53,62 +700,279 @@ class App(Gtk.Application):
         self.window.set_icon_name("camera-photo")
         self.window.connect("destroy", lambda _w: self.close())
         self.window.connect("window-state-event", self.on_state)
-        # The picture is a Wayland subsurface, which covers widgets laid over it: keep them beside it
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.stage = Gtk.DrawingArea()
+        self.stage.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.stage.connect("button-press-event", self.tapped)
+        self.stage.connect("draw", self.draw)
+        page = Gtk.Overlay()
         page.get_style_context().add_class("stage")
-        self.stage = Gtk.EventBox()
-        self.stage.get_style_context().add_class("stage")
-        self.stage.connect("button-press-event", lambda *_: self.focus())
+        page.add(self.stage)
         self.note = Gtk.Label(halign=Gtk.Align.CENTER, valign=Gtk.Align.START, margin=8, no_show_all=True)
         self.note.get_style_context().add_class("note")
-        page.pack_start(self.note, False, False, 0)
-        page.pack_start(self.stage, True, True, 0)
-        bar = Gtk.Box(spacing=36, halign=Gtk.Align.CENTER, valign=Gtk.Align.END, margin=10)
-        self.gallery = self.button("image-x-generic-symbolic", "side", self.open_last, "Последний снимок")
-        self.shot = self.button(None, "shot", lambda _b: self.take(), "Снять")
-        self.swap = self.button("camera-switch-symbolic", "side", lambda _b: self.switch(), "Другая камера")
-        for widget in (self.gallery, self.shot, self.swap):
-            widget.set_valign(Gtk.Align.CENTER)
-            bar.add(widget)
-        page.pack_end(bar, False, False, 0)
+        self.count = Gtk.Label(no_show_all=True)
+        self.count.get_style_context().add_class("count")
+        self.clock = Gtk.Label(halign=Gtk.Align.CENTER, valign=Gtk.Align.START, margin=10, no_show_all=True)
+        self.clock.get_style_context().add_class("clock")
+        self.sheet, self.tune = self.make_sheet(), self.make_tune()
+        self.viewer = Viewer(self)
+        for widget in (self.count, self.clock, self.make_bar(), self.tune, self.sheet, self.viewer, self.note):
+            page.add_overlay(widget)
+        for widget in (self.count, self.clock, self.bar):
+            page.set_overlay_pass_through(widget, True)
+        page.set_overlay_pass_through(self.note, True)
         self.window.add(page)
         self.window.fullscreen()  # no title bar or top panel; swipe up from the bottom edge to leave
         self.window.show_all()
+        self.stage.connect("size-allocate", self.lay_out)
+        self.click = Click()
+        GLib.timeout_add(1500, self.find_last)
         self.make_screen()
         self.watch_orientation()
         self.start()
 
+    def make_bar(self):
+        """Along the right edge, under the thumb; along the bottom when the tablet stands upright."""
+        self.bar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.bar.get_style_context().add_class("bar")
+        self.gear = self.button(draw_tune, "round", "Настройки", lambda _b: self.toggle(self.sheet, self.tune))
+        self.swap = self.button(draw_flip, "round", "Сменить камеру", lambda _b: self.switch())
+        self.shot = self.button(draw_shutter, "shot", "Снять", lambda _b: self.press(), 78)
+        self.gallery = self.button(draw_last, "last", "Последний снимок", self.open_last, 56)
+        self.modes, first = Gtk.Box(), None
+        self.modes.get_style_context().add_class("modes")
+        for video, drawing, title in ((False, draw_photo, "Фото"), (True, draw_video, "Видео")):
+            mode = Gtk.RadioButton.new_from_widget(first)
+            first = first or mode
+            mode.set_mode(False)
+            self.dress(mode, drawing, "mode", title, 24)
+            mode.connect("toggled", lambda b, v: b.get_active() and self.set_mode(v), video)
+            self.modes.add(mode)
+        self.modes.set_halign(Gtk.Align.CENTER)
+        self.modes.set_valign(Gtk.Align.CENTER)
+        self.middle = Gtk.Box(spacing=22)
+        for widget in (self.swap, self.shot, self.gallery):
+            self.middle.add(widget)
+        self.bar.pack_start(self.gear, False, False, 0)
+        self.bar.pack_end(self.modes, False, False, 0)
+        self.bar.set_center_widget(self.middle)
+        return self.bar
+
+    def lay_out(self, _stage, space):
+        upright = space.width < space.height
+        way = Gtk.Orientation.HORIZONTAL if upright else Gtk.Orientation.VERTICAL
+
+        def apply():
+            self.bar.set_orientation(way)
+            self.middle.set_orientation(way)
+            self.modes.set_orientation(way)
+            self.bar.set_halign(Gtk.Align.FILL if upright else Gtk.Align.END)
+            self.bar.set_valign(Gtk.Align.END if upright else Gtk.Align.FILL)
+            self.bar.set_size_request(-1 if upright else BAR, -1)
+            for widget in (self.sheet, self.tune):
+                widget.set_margin_end(0 if upright else BAR)
+                widget.set_margin_bottom(BAR + 16 if upright else 0)
+            self.sheet.set_valign(Gtk.Align.END if upright else Gtk.Align.START)
+            self.sheet.set_halign(Gtk.Align.CENTER if upright else Gtk.Align.END)
+            self.sheet.set_margin_top(16)
+            self.tune.set_margin_start(0)
+            if not upright:
+                self.tune.set_margin_bottom(20)
+            for widget in (self.note, self.clock, self.count):
+                widget.set_margin_end(10 if upright else BAR)
+            return False
+
+        if way != getattr(self, "way", None):
+            self.way = way
+            GLib.idle_add(apply)
+
+    @staticmethod
+    def toggle(panel, other):
+        other.hide()
+        panel.set_visible(not panel.get_visible())
+
+    def set_mode(self, video):
+        self.video = video
+        self.fit_sheet()
+        self.counting = 0
+        self.count.hide()
+        self.shot.queue_draw()
+
     def make_screen(self):
-        """The preview area lives as long as the window: making a new one for every camera now and
-        then breaks the Wayland connection, and the app with it."""
+        """Colours and turns the picture. It is painted by draw(): gtkwaylandsink waits for the
+        compositor to confirm every frame, and in a full-screen window often stays black for good."""
+        self.picture = None
         self.screen = Gst.parse_launch(
             "appsrc name=in is-live=true format=time do-timestamp=true max-buffers=1 leaky-type=downstream "
-            "! videoflip name=flip ! videoconvert ! gtkwaylandsink name=view sync=false")
+            "! videobalance name=tone ! videoflip name=flip ! videoconvert ! video/x-raw,format=BGRx "
+            "! appsink name=out emit-signals=true max-buffers=1 drop=true sync=false")
         self.feed = self.screen.get_by_name("in")
         self.flip = self.screen.get_by_name("flip")
-        view = self.screen.get_by_name("view").get_property("widget")
-        self.stage.add(view)
-        view.show()
+        self.tone = self.screen.get_by_name("tone")
+        self.screen.get_by_name("out").connect("new-sample", self.painted)
         self.screen.set_state(Gst.State.PLAYING)
 
     def show_frame(self, sink):
         self.feed.emit("push-sample", sink.emit("pull-sample"))
         return Gst.FlowReturn.OK
 
+    def painted(self, sink):
+        picture = to_surface(sink.emit("pull-sample"))
+        GLib.idle_add(self.put, picture)
+        return Gst.FlowReturn.OK
+
+    def put(self, picture):
+        if self.camera:  # not a late frame of a camera that is already off
+            self.picture = picture
+            self.stage.queue_draw()
+            # A covered window is not repainted, and Phosh does not always tell that it is covered
+            if self.in_front and time.monotonic() - self.drawn > 1.5:
+                self.show_or_rest(False)
+                self.wait_for_frames()
+        return False
+
+    def draw(self, stage, context):
+        width, height = stage.get_allocated_width(), stage.get_allocated_height()
+        self.drawn = time.monotonic()
+        if self.picture:
+            across, down = self.picture.get_width(), self.picture.get_height()
+            scale = min(width / across, height / down)
+            self.area = ((width - across * scale) / 2, (height - down * scale) / 2, across * scale, down * scale)
+            self.paint(context, self.picture, *self.area)
+            if self.chosen["grid"]:
+                self.draw_grid(context, *self.area)
+        if self.mark:
+            self.draw_mark(context)
+        if self.effect:
+            self.draw_effect(stage, context, width, height)
+
+    @staticmethod
+    def paint(context, picture, x, y, width, _height):
+        context.save()
+        context.translate(x, y)
+        context.scale(width / picture.get_width(), width / picture.get_width())
+        context.set_source_surface(picture)
+        # Twice the size without smoothing takes 8 ms, with smoothing 96: 22 or 7 pictures a second
+        context.get_source().set_filter(cairo.Filter.FAST)
+        context.paint()
+        context.restore()
+
+    @staticmethod
+    def draw_grid(context, x, y, width, height):
+        context.set_source_rgba(1, 1, 1, 0.45)
+        context.set_line_width(1)
+        for part in (1 / 3, 2 / 3):
+            context.move_to(x + width * part, y)
+            context.rel_line_to(0, height)
+            context.move_to(x, y + height * part)
+            context.rel_line_to(width, 0)
+        context.stroke()
+
+    def draw_mark(self, context):
+        """A square where the camera focuses: yellow, and green once it is sharp."""
+        x, y, sharp = self.mark
+        context.set_source_rgb(*((0.2, 0.85, 0.35) if sharp else (1, 0.84, 0.04)))
+        context.set_line_width(2)
+        context.rectangle(x - 38, y - 38, 76, 76)
+        context.stroke()
+
+    def draw_effect(self, stage, context, width, height):
+        """The screen blinks, and the photo flies to the button that opens it."""
+        started, picture = self.effect
+        passed = time.monotonic() - started
+        if picture and passed < FLY:
+            at = min(1, passed / FLY)
+            at = 1 - (1 - at) ** 3
+            place = self.gallery.translate_coordinates(stage, 0, 0) or (width, height)
+            room = self.gallery.get_allocation()
+            x, y, across, down = self.area
+            end = 56
+            goal = place[0] + (room.width - end) / 2, place[1] + (room.height - end) / 2
+            wide = across + (end - across) * at
+            tall = down * wide / across
+            left, top = x + (goal[0] - x) * at, y + (goal[1] - y) * at
+            self.paint(context, picture, left, top, wide, tall)
+            context.set_source_rgb(1, 1, 1)
+            context.set_line_width(3)
+            context.rectangle(left, top, wide, tall)
+            context.stroke()
+        if passed < FLASH:
+            context.set_source_rgba(0, 0, 0, 1 - passed / FLASH)
+            context.paint()
+
+    def show_effect(self):
+        if self.chosen["click"]:
+            self.click.play()
+        if self.chosen["effect"] == "none" or not self.picture:
+            self.landed(self.picture)
+            return
+        picture = self.picture
+        self.effect = time.monotonic(), picture if self.chosen["effect"] == "fly" else None
+        length = FLY if self.effect[1] else FLASH
+        mine = self.effect
+
+        def tick(stage, _clock):
+            stage.queue_draw()
+            if self.effect is not mine:
+                return GLib.SOURCE_REMOVE
+            if time.monotonic() - mine[0] < length:
+                return GLib.SOURCE_CONTINUE
+            self.effect = None
+            self.landed(picture)
+            return GLib.SOURCE_REMOVE
+
+        self.stage.add_tick_callback(tick)
+
+    def landed(self, picture, video=False):
+        if picture:
+            self.thumb, self.thumb_video = picture, video
+            self.gallery.queue_draw()
+
+    def find_last(self):
+        """Something for the button to show before the first photo."""
+        files = [path for video, end in ((False, "*.jpg"), (True, "*.mp4"))
+                 for path in glob.glob(os.path.join(folder(video)[0], end))]
+        if files and not self.thumb and self.window:
+            self.last = max(files, key=os.path.getmtime)
+            try:
+                if self.last.endswith(".mp4"):
+                    small = Gtk.IconTheme.get_default().load_icon("video-x-generic", 112, Gtk.IconLookupFlags.FORCE_SIZE)
+                else:
+                    small = GdkPixbuf.Pixbuf.new_from_file_at_scale(self.last, 160, 160, True)
+                self.landed(Gdk.cairo_surface_create_from_pixbuf(small, 1, None), self.last.endswith(".mp4"))
+            except GLib.Error:
+                pass
+        return False
+
     def close(self):
+        self.window = None
+        self.counting = 0
+        self.finish_recording()
         self.stop()
+        self.viewer.stop_film()
+        self.click.rest()
         self.screen.set_state(Gst.State.NULL)
 
-    def button(self, icon, style, action, name):
-        button = Gtk.Button()
-        if icon:
-            theme = Gtk.IconTheme.get_default()
-            icon = icon if theme.has_icon(icon) else "view-refresh-symbolic"
-            button.add(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.LARGE_TOOLBAR))
-        button.get_style_context().add_class(style)
-        button.get_accessible().set_name(name)
+    def button(self, drawing, style, name, action, size=24):
+        button = Gtk.Button(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        self.dress(button, drawing, style, name, size)
         button.connect("clicked", action)
         return button
+
+    def dress(self, button, drawing, style, name, size):
+        """A picture instead of words; screen readers still get the name."""
+        picture = Gtk.DrawingArea()
+        picture.set_size_request(size, size)
+
+        def draw(area, context):
+            context.translate(area.get_allocated_width() / 2, area.get_allocated_height() / 2)
+            chosen = isinstance(button, Gtk.RadioButton) and button.get_active()
+            context.set_source_rgb(*((0, 0, 0) if chosen else (1, 1, 1)))
+            drawing(context, self)
+
+        picture.connect("draw", draw)
+        button.add(picture)
+        button.get_style_context().add_class(style)
+        button.get_accessible().set_name(name)
 
     def say(self, text, seconds=3):
         self.note.set_text(text)
@@ -148,46 +1012,68 @@ class App(Gtk.Application):
     # Preview ------------------------------------------------------------------
 
     def start(self):
-        if self.camera or not self.window:
+        if self.camera or not self.window or self.viewer.get_visible():
             return
         if self.sensor not in latte_camera.subdevices():
+            self.finish_recording()
             self.say("Камера не запустилась. Перезагрузите планшет; если не помогло, смотрите журнал "
                      "latte-camera.service", 0)
             return
         try:
             self.camera = latte_camera.Camera(
-                self.sensor, "videoscale method=nearest-neighbour ! video/x-raw,width=800,height=600 "
-                "! appsink name=preview emit-signals=true max-buffers=1 drop=true sync=false")
+                self.sensor, "videoscale method=nearest-neighbour ! video/x-raw,width=1024,height=768 "
+                "! appsink name=preview emit-signals=true max-buffers=1 drop=true sync=false",
+                on_stats=lambda _auto: GLib.idle_add(self.colour))
         except (OSError, GLib.Error) as error:
+            if self.tries < 3:  # the driver lets go of the last user with a delay
+                self.tries += 1
+                GLib.timeout_add(1000, lambda: self.in_front and self.start() and False)
+                return
+            self.finish_recording()
+            self.stuck = True
             self.say(f"Камера занята или недоступна: {error}", 0)
             return
+        self.camera.auto.look = self.look
         self.camera.pipeline.get_by_name("preview").connect("new-sample", self.show_frame)
         self.flip.set_property("video-direction", self.direction())
         bus = self.camera.pipeline.get_bus()
         bus.add_signal_watch()
         bus.connect("message::error", self.on_error)
+        self.drawn = time.monotonic()
         self.camera.start()
+        if self.chosen["click"]:
+            self.click.ready()
+        if self.recorder:
+            self.recorder.aim(TURN[self.sensor][self.held])
+            self.camera.tap = self.recorder.push
         GLib.timeout_add(3000, self.settled, self.camera)
         if self.sensor == BACK:
-            GLib.timeout_add(1500, lambda: self.focus() and False)
+            GLib.timeout_add(2500, lambda: self.camera and self.focus() and False)  # the brightness has settled by then
 
     def settled(self, camera):
         if camera is self.camera:
             self.tries = 0
+            if self.stuck:
+                self.stuck = False
+                self.note.hide()
         return False
 
-    def stop(self):
+    def stop(self, keep=False):
+        """`keep` leaves the latest frame on the screen until the camera is back."""
         camera, self.camera = self.camera, None
+        if not keep:
+            self.picture = None
         if camera:
             camera.pipeline.get_bus().remove_signal_watch()
             camera.stop()
 
     def on_error(self, _bus, message):
-        self.stop()
+        self.stop(keep=True)
         if self.tries < 2:  # a sensor that has just been switched off may refuse the first start
             self.tries += 1
             GLib.timeout_add(1300, lambda: self.start() and False)
         else:
+            self.finish_recording()
             self.say("Ошибка камеры: " + message.parse_error()[0].message, 0)
 
     def on_state(self, _window, event):
@@ -195,17 +1081,23 @@ class App(Gtk.Application):
         now, full = event.new_window_state, Gdk.WindowState.FULLSCREEN
         if event.changed_mask & Gdk.WindowState.FOCUSED:
             self.show_or_rest(bool(now & Gdk.WindowState.FOCUSED))
-        elif event.changed_mask & full and not now & full and now & Gdk.WindowState.FOCUSED:
+        elif event.changed_mask & full and not now & full:
             # Phosh takes the full screen away when another window covers this one, and may
-            # leave the focus flag as it was
+            # say nothing about the focus
             self.show_or_rest(False)
             GLib.timeout_add(1500, self.wait_for_frames)
         return False
 
     def show_or_rest(self, in_front):
         self.in_front = in_front
+        if not self.window:
+            return
         if in_front:
             self.window.fullscreen()
+        else:
+            self.finish_recording()
+            self.click.rest()
+            self.viewer.pause()
         if not self.busy:  # otherwise done() looks at in_front
             GLib.idle_add(self.start if in_front else self.stop)
 
@@ -231,12 +1123,13 @@ class App(Gtk.Application):
             self.wanted.append(self.switch)
             return
         self.stop()
+        self.mark = None
         self.sensor = FRONT if self.sensor == BACK else BACK
         self.start()
 
     # Focus and photos ---------------------------------------------------------
 
-    def in_background(self, work):
+    def in_background(self, work, after=None):
         if self.busy or not self.camera:
             return
         self.busy = True
@@ -253,39 +1146,227 @@ class App(Gtk.Application):
             if not self.in_front:
                 self.wanted.clear()
                 self.stop()
+            if after:
+                after()
             while self.wanted and not self.busy:
                 self.wanted.pop(0)()
 
         threading.Thread(target=run, daemon=True).start()
 
-    def focus(self):
-        if self.sensor == BACK:
-            self.in_background(lambda camera: camera.focus())
+    def tapped(self, _stage, event):
+        if self.sheet.get_visible() or self.tune.get_visible():  # a tap beside a panel closes it
+            self.sheet.hide()
+            self.tune.hide()
+            return
+        if not self.picture or self.sensor != BACK or self.busy:
+            return
+        x, y, width, height = self.area
+        across, down = (event.x - x) / width, (event.y - y) / height
+        if 0 <= across <= 1 and 0 <= down <= 1:
+            # From the picture as it is held back to the picture of the sensor
+            self.focus({0: (across, down), 90: (down, 1 - across), 180: (1 - across, 1 - down),
+                        270: (1 - down, across)}[TURN[BACK][self.orientation]], (event.x, event.y))
+
+    def focus(self, spot=(0.5, 0.5), place=None):
+        if self.sensor != BACK or self.busy:
+            return
+        if place:
+            self.mark = (*place, False)
+        mine = self.mark
+
+        def done():
+            if mine and self.mark is mine:
+                self.mark = (*place, True)
+                GLib.timeout_add(700, self.clear_mark, self.mark)
+
+        self.in_background(lambda camera: camera.focus(spot), done)
+
+    def clear_mark(self, mark):
+        if self.mark is mark:
+            self.mark = None
+            self.stage.queue_draw()
+        return False
+
+    def press(self):
+        self.sheet.hide()
+        self.tune.hide()
+        if self.recorder:
+            self.finish_recording()
+        elif self.video:
+            self.record()
+        else:
+            self.count_down()
+
+    # Video --------------------------------------------------------------------
+
+    def record(self):
+        if self.closing or not self.camera:
+            return
+        try:
+            path = new_file(True)
+            if shutil.disk_usage(os.path.dirname(path)).free < ENOUGH:
+                self.say("Мало места: удалите что-нибудь, чтобы записать видео")
+                return
+            self.held = self.orientation
+            self.recorder = latte_camera.Recorder(
+                path, tuple(map(int, self.chosen["size"].split("x"))), self.chosen["voice"],
+                TURN[self.sensor][self.held], latte_camera.balance(self.look, self.camera.auto.dark))
+        except (OSError, GLib.Error) as error:
+            self.say(f"Запись не началась: {error}")
+            return
+        self.camera.tap = self.recorder.push
+        self.first = self.picture
+        self.began = time.monotonic()
+        self.cookie = self.inhibit(self.window, Gtk.ApplicationInhibitFlags.IDLE, "Запись видео")
+        self.show_recording(True)
+        self.note.hide()
+        self.seconds()
+        GLib.timeout_add(500, self.seconds)
+
+    def show_recording(self, on):
+        for widget in (self.gear, self.gallery, self.modes):
+            widget.set_opacity(0 if on else 1)  # hiding them would move the rest
+            widget.set_sensitive(not on)
+        self.clock.set_visible(on)
+        self.shot.queue_draw()
+
+    def seconds(self):
+        if not self.recorder:
+            return False
+        passed = int(time.monotonic() - self.began)
+        self.clock.set_text(f"● {passed // 60:02d}:{passed % 60:02d}")
+        error = self.recorder.error()
+        if error or shutil.disk_usage(os.path.dirname(self.recorder.path)).free < ENOUGH:
+            self.finish_recording(f"Запись прервалась: {error}" if error else "Место кончилось, видео сохранено")
+        return True
+
+    def finish_recording(self, reason=None):
+        recorder, self.recorder = self.recorder, None
+        if not recorder:
+            return
+        if self.camera:
+            self.camera.tap = None
+        self.closing = True
+        self.hold()  # the file is finished even if the window has been closed
+        self.uninhibit(self.cookie)
+        if self.window:
+            self.show_recording(False)
+
+        def run():
+            try:
+                recorder.finish()
+                words = reason or f"Видео сохранено: {folder(True)[1]}"
+            except RuntimeError as error:
+                words = reason or f"Видео не сохранилось: {error}"
+            GLib.idle_add(done, words)
+
+        def done(words):
+            self.closing = False
+            if self.window:
+                self.last = recorder.path
+                self.landed(self.first, True)
+                self.say(words)
+            self.release()
+
+        threading.Thread(target=run).start()
+
+    def count_down(self):
+        if self.counting:  # a second press calls the timer off
+            self.counting = 0
+            self.count.hide()
+            self.say("Таймер остановлен", 1)
+            return
+        if not self.chosen["delay"]:
+            self.take()
+            return
+        self.counting = self.chosen["delay"] + 1
+
+        def second():
+            if not self.counting or not self.in_front:
+                self.counting = 0
+                self.count.hide()
+                return False
+            self.counting -= 1
+            if self.counting:
+                self.count.set_text(str(self.counting))
+                self.count.show()
+                return True
+            self.count.hide()
+            self.take()
+            return False
+
+        if second():
+            GLib.timeout_add_seconds(1, second)
 
     def take(self):
         if self.busy:
             self.wanted.append(self.take)
             return
 
+        if not self.camera:
+            return
+        self.show_effect()
+        self.saving = True
+
         def work(camera):
-            folder = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES) or GLib.get_home_dir()
-            folder = os.path.join(folder, "Камера")
-            os.makedirs(folder, exist_ok=True)
-            name = os.path.join(folder, time.strftime("%Y-%m-%d_%H-%M-%S"))
-            path, copy = name + ".jpg", 2
-            while os.path.exists(path):  # another photo in the same second
-                path, copy = f"{name}_{copy}.jpg", copy + 1
-            camera.save(path, TURN[self.sensor][self.orientation])
+            path = new_file(False)
+            try:
+                camera.save(path, TURN[self.sensor][self.orientation], self.look.mirror and self.sensor == FRONT)
+            finally:
+                self.saving = False
             self.last = path
-            GLib.idle_add(self.say, "Снимок сохранён")
+            if not self.told:  # once is enough to know where to look
+                self.told = True
+                GLib.idle_add(self.say, f"Сохранено: {folder(False)[1]}", 2)
 
         self.in_background(work)
 
     def open_last(self, _button):
-        if self.last and os.path.exists(self.last):
-            Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(self.last), None)
+        if self.viewer.get_visible():
+            return
+        if self.saving or self.closing:  # the file is not complete yet
+            if self.thumb:
+                self.viewer.wait(self.thumb)
+            if not self.opening:
+                self.opening = True
+                GLib.timeout_add(60, self.open_when_saved)
+            return
+        self.show_viewer()
+
+    def open_when_saved(self):
+        if self.saving or self.closing:
+            return True
+        self.opening = False
+        if self.viewer.waiting or not self.thumb:  # not closed meanwhile
+            self.show_viewer()
+        return False
+
+    def show_viewer(self):
+        self.sheet.hide()
+        self.tune.hide()
+        if not self.viewer.open(self.thumb):
+            self.say(f"Снимков пока нет. Фото будут здесь: {folder(False)[1]}")
+            return
+        self.note.hide()
+        if self.busy:  # focusing: let it end first
+            self.wanted.append(self.rest_behind)
         else:
-            self.say("Снимков пока нет: они сохраняются в «Изображения/Камера»")
+            self.rest_behind()
+
+    def rest_behind(self):
+        if self.viewer.get_visible():
+            self.stop(keep=True)
+
+    def close_viewer(self):
+        self.viewer.close()
+        self.window.fullscreen()
+        self.start()
+
+    def after_removal(self, latest):
+        self.last = latest
+        self.thumb, self.thumb_video = None, False
+        self.gallery.queue_draw()
+        self.find_last()
 
 
 if __name__ == "__main__":

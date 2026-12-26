@@ -1,40 +1,24 @@
 #!/bin/bash
 # Start Prism Desktop, or bring back the copy that is already running.
 # Prism hides its window on close and expects a tray icon to restore it;
-# Phosh has no tray. SIGUSR1 toggles the window of a running copy.
-export DISPLAY="${DISPLAY:-:0}"
+# Phosh has no tray. SIGUSR1 toggles the window of a running copy. An open
+# window is raised by Phosh itself, so here the window can only be hidden.
 exec 9>"${XDG_RUNTIME_DIR:-/tmp}/latte-prism.lock"
 flock -n 9 || exit 0
 
-find_window() {   # sets win, state for the given pid
-    local id p
-    win= state=
-    for id in $(timeout 3 xwininfo -root -tree | awk '/"Prism Desktop"/{print $1}'); do
-        p=$(timeout 2 xprop -id "$id" _NET_WM_PID 2>/dev/null | awk '{print $NF}')
-        [ "$p" = "$1" ] || continue
-        win=$id
-        state=$(timeout 2 xwininfo -id "$id" | awk '/Map State/{print $NF}')
-        return 0
-    done
-    return 1
-}
-
 for pid in $(pgrep -u "$(id -u)" -f '^/opt/prism-desktop/AppRun' | sort -rn); do
-    if find_window "$pid"; then
-        if [ "$state" = IsViewable ]; then      # behind another app: hide first
-            kill -USR1 "$pid"
-            for _ in $(seq 20); do
-                sleep 0.1; find_window "$pid"
-                [ "$state" = IsViewable ] || break
-            done
-        fi
-        kill -USR1 "$pid"
+    if tr '\0' '\n' <"/proc/$pid/environ" | grep -qx 'QT_QPA_PLATFORM=wayland'; then
+        # Still starting: a signal now would kill it.
+        [ "$(ps -o etimes= -p "$pid")" -lt 10 ] || kill -USR1 "$pid"
         exit 0
     fi
-    # No window yet: still starting (a signal now would kill it).
-    [ "$(ps -o etimes= -p "$pid")" -lt 30 ] && exit 0
+    kill "$pid"     # a blurry copy started through XWayland
+    sleep 1
 done
 
-export PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring XDG_SESSION_TYPE=wayland
+# In a Wayland session Prism insists on XWayland, which Phosh stretches twofold.
+export XDG_SESSION_TYPE=x11 QT_QPA_PLATFORM=wayland
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}" QT_SCALE_FACTOR="${QT_SCALE_FACTOR:-1.75}"
+export PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring
 exec 9>&-
 exec /opt/prism-desktop/AppRun --show

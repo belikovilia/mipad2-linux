@@ -170,6 +170,36 @@ class Motion:
                     lid=read(self.lid).split()[-1] if read(self.lid) else None)
 
 
+# A touch is this much older than the picture that shows it: the ring is drawn ahead of it
+LEAD_MS = 24
+
+
+def predict(track, lead):
+    """Where the finger will be `lead` ms after the last of its (time, x, y) samples."""
+    last = track[-1]
+    recent = [p for p in track if last[0] - p[0] <= 36]
+    if lead <= 0 or len(recent) < 3 or last[0] - recent[0][0] < 12:
+        return None
+    # Speed of the older and the newer half; their difference tells how the line bends
+    middle = recent[len(recent) // 2]
+    if middle[0] == recent[0][0] or middle[0] == last[0]:
+        return None
+    old = [(b - a) / (middle[0] - recent[0][0]) for a, b in zip(recent[0][1:], middle[1:])]
+    new = [(b - a) / (last[0] - middle[0]) for a, b in zip(middle[1:], last[1:])]
+    speeds = math.hypot(*old) * math.hypot(*new)
+    if speeds == 0:
+        return None
+    straight = (old[0] * new[0] + old[1] * new[1]) / speeds
+    if straight < 0.5:  # a sharp turn: no guess is better than a wrong one
+        return None
+    span = (last[0] - recent[0][0]) / 2
+    ahead = [n * lead + (n - o) / span * (lead * lead + lead * span / 2) / 2 for o, n in zip(old, new)]
+    # Never further than the finger would go at its present speed
+    reach, limit = math.hypot(*ahead), math.hypot(*new) * lead
+    scale = min(1, limit / reach) if reach else 0
+    return last[1] + ahead[0] * scale, last[2] + ahead[1] * scale
+
+
 CSS = b"""
 window, .page { background: #101a28; color: #f4f8ff; }
 headerbar { background: #101a28; border: none; box-shadow: none; min-height: 40px; }
@@ -196,6 +226,7 @@ levelbar block { min-height: 24px; }
 
 
 def main():
+    import cairo
     import gi
     for name, version in (("Gdk", "3.0"), ("Gtk", "3.0"), ("Gst", "1.0")):
         gi.require_version(name, version)
@@ -319,6 +350,7 @@ def main():
 
     class Touch(Test):
         name, hint, fullscreen = "Тачскрин", "Все участки и несколько пальцев", True
+        RING = 34
 
         def build(self):
             self.left, self.fingers, self.most, self.size = None, {}, 0, (0, 0)
@@ -339,54 +371,93 @@ def main():
                 return False
 
         def cells(self):
+            """The grid is kept as a picture: painting all of it for every movement lags behind the finger."""
             size = self.area.get_allocated_width(), self.area.get_allocated_height()
-            if size != self.size:
-                self.size = size
-                self.across, self.down = max(1, size[0] // 64), max(1, size[1] // 64)
-                self.left = {(x, y) for x in range(self.across) for y in range(self.down)}
+            if size == self.size:
+                return
+            self.size = size
+            self.across, self.down = max(1, size[0] // 64), max(1, size[1] // 64)
+            self.left = {(x, y) for x in range(self.across) for y in range(self.down)}
+            self.grid = self.area.get_window().create_similar_surface(cairo.Content.COLOR, *size)
+            cr = cairo.Context(self.grid)
+            cr.set_source_rgb(.063, .102, .157)
+            cr.paint()
+            for cell in self.left:
+                self.paint_cell(cr, cell, (.12, .19, .28))
+            self.write()
+
+        def paint_cell(self, cr, cell, colour):
+            w, h = self.size[0] / self.across, self.size[1] / self.down
+            cr.set_source_rgb(*colour)
+            cr.rectangle(cell[0] * w + 1, cell[1] * h + 1, w - 2, h - 2)
+            cr.fill()
+
+        def write(self):
+            """The text is painted again only when it changes or something moves over it."""
+            self.lines = ("Закрасьте все клетки, попробуйте сразу несколько пальцев.",
+                          f"Больше всего пальцев сразу: {self.most}.",
+                          "Чтобы закончить раньше, не касайтесь экрана 12 секунд.")
+            self.area.queue_draw_area(0, self.size[1] // 2 - 60, self.size[0], 120)
 
         def touch(self, _area, event):
             self.cells()
             self.begun = time.monotonic()
             finger = str(event.get_event_sequence()).rsplit("(", 1)[-1]
+            track = self.fingers.get(finger, [])
+            if track:
+                self.repaint_ring(track)
             if event.type in (Gdk.EventType.TOUCH_END, Gdk.EventType.TOUCH_CANCEL):
                 self.fingers.pop(finger, None)
             else:
                 x, y = event.touch.x, event.touch.y
-                before = self.fingers.get(finger, (x, y))
-                steps = int(max(abs(x - before[0]), abs(y - before[1])) // 24) + 1
-                for n in range(1, steps + 1):  # a fast finger skips cells between events
-                    px, py = (b + (a - b) * n / steps for a, b in zip((x, y), before))
-                    self.left.discard((int(px * self.across / self.size[0]), int(py * self.down / self.size[1])))
-                self.fingers[finger] = x, y
-                self.most = max(self.most, len(self.fingers))
-            self.area.queue_draw()
+                self.fill_cells(track[-1][1:] if track else (x, y), (x, y))
+                self.fingers[finger] = track = track[-11:] + [(event.touch.time, x, y)]
+                self.repaint_ring(track)
+                if len(self.fingers) > self.most:
+                    self.most = len(self.fingers)
+                    self.write()
             if not self.left and not self.fingers:
                 self.window.mark("touch", GOOD)
                 self.window.ask(f"Отвечает весь экран. Пальцев сразу: {self.most}.")
             return True
 
+        def fill_cells(self, before, now):
+            steps = int(max(abs(now[0] - before[0]), abs(now[1] - before[1])) // 24) + 1
+            w, h = self.size[0] / self.across, self.size[1] / self.down
+            for n in range(1, steps + 1):  # a fast finger skips cells between events
+                x, y = (b + (a - b) * n / steps for a, b in zip(now, before))
+                cell = int(x / w), int(y / h)
+                if cell in self.left:
+                    self.left.discard(cell)
+                    self.paint_cell(cairo.Context(self.grid), cell, (.25, .62, .5))
+                    self.area.queue_draw_area(int(cell[0] * w), int(cell[1] * h), int(w) + 2, int(h) + 2)
+
+        @staticmethod
+        def ring(track):
+            return predict(track, LEAD_MS) or track[-1][1:]
+
+        def repaint_ring(self, track):
+            x, y = self.ring(track)
+            reach = self.RING + 4
+            self.area.queue_draw_area(int(x) - reach, int(y) - reach, 2 * reach, 2 * reach)
+
         def draw(self, _area, cr):
             self.cells()
-            w, h = self.size[0] / self.across, self.size[1] / self.down
-            cr.set_source_rgb(.063, .102, .157)
+            cr.set_source_surface(self.grid)
             cr.paint()
-            for x in range(self.across):
-                for y in range(self.down):
-                    cr.set_source_rgb(*((.12, .19, .28) if (x, y) in self.left else (.25, .62, .5)))
-                    cr.rectangle(x * w + 1, y * h + 1, w - 2, h - 2)
-                    cr.fill()
             cr.set_source_rgb(1, 1, 1)
-            for x, y in self.fingers.values():
-                cr.arc(x, y, 34, 0, 2 * math.pi)
+            top = self.size[1] / 2
+            _, clip_top, _, clip_bottom = cr.clip_extents()
+            if clip_top < top + 60 and clip_bottom > top - 60:
+                cr.set_font_size(18)
+                for n, line in enumerate(self.lines):
+                    size = cr.text_extents(line)
+                    cr.move_to((self.size[0] - size.width) / 2, top - 26 + n * 30)
+                    cr.show_text(line)
+            for track in self.fingers.values():
+                cr.new_sub_path()
+                cr.arc(*self.ring(track), self.RING, 0, 2 * math.pi)
                 cr.stroke()
-            cr.set_font_size(18)
-            for n, line in enumerate(("Закрасьте все клетки, попробуйте сразу несколько пальцев.",
-                                      f"Пальцев сейчас: {len(self.fingers)}, больше всего: {self.most}.",
-                                      "Чтобы закончить раньше, не касайтесь экрана 12 секунд.")):
-                size = cr.text_extents(line)
-                cr.move_to((self.size[0] - size.width) / 2, self.size[1] / 2 - 26 + n * 30)
-                cr.show_text(line)
 
     class Keys(Test):
         name, hint = "Кнопки", "Громкость, питание и кнопки под экраном"

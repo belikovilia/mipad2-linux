@@ -7,5 +7,5 @@ Exec=/usr/local/bin/latte-prism
 Icon=/opt/prism-desktop/prism-desktop.png
 Categories=Utility;
 StartupNotify=true
-StartupWMClass=prism-desktop
+StartupWMClass=PrismDesktop
 X-Purism-FormFactor=Workstation;Mobile;
