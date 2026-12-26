@@ -12,6 +12,24 @@
 
 В Phosh не нужен Bluetooth-трей: добавьте `NotShowIn=Phosh;` в `/etc/xdg/autostart/blueman.desktop`.
 
+## Кнопка закрытия окна
+У окон Phosh по умолчанию нет крестика, и окна вроде «О программе» закрыть нечем. Вернуть его:
+```bash
+gsettings set org.gnome.desktop.wm.preferences button-layout 'appmenu:close'
+```
+
+## Показания у ползунка яркости
+Плагин [`latte-shade`](shade/latte-shade.c) добавляет в шторку числа: слева освещённость с датчика в люксах, справа яркость в процентах и сколько берёт подсветка. Мощность не измеряется на ходу, а считается по таблице [`latte-backlight-power`](shade/latte-backlight-power): она снята датчиком тока батареи, полная яркость — около 0,9 Вт. Пока шторка закрыта, плагин ничего не читает.
+
+```bash
+sudo apt install gcc pkg-config libgtk-3-dev
+gcc -shared -fPIC -O2 $(pkg-config --cflags gtk+-3.0) os/phosh/shade/latte-shade.c -o libphosh-plugin-latte-shade.so $(pkg-config --libs gtk+-3.0)
+sudo install -m644 libphosh-plugin-latte-shade.so /usr/lib/x86_64-linux-gnu/phosh/plugins/
+sudo install -m644 os/phosh/shade/latte-backlight-power /etc/latte-backlight-power
+gsettings set sm.puri.phosh.plugins quick-settings "['latte-shade']"
+```
+Phosh ищет плагины при запуске, поэтому после установки выйдите из сеанса и войдите снова. Проверено на Phosh 0.38. Убрать: `gsettings reset sm.puri.phosh.plugins quick-settings`.
+
 ## Гашение экрана
 После выключения панели она в 20–40 % случаев не включалась: конвейер DSI вставал на четвёртом кадре, и помогала только перезагрузка. Причина не найдена. [`latte-display.patch`](../../kernel/patches/latte-display.patch) запрещает выключать панель, а [`latte-screen`](../screen/latte-screen) гасит подсветку:
 - кнопка питания гасит и включает экран;

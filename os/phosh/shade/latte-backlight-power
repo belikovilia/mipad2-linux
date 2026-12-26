@@ -1,0 +1,6 @@
+# Backlight of the Mi Pad 2: brightness and milliwatts taken from the battery.
+# Measured by the battery gauge with the charger held at 100 mA.
+0 0
+64 230
+128 430
+255 900
