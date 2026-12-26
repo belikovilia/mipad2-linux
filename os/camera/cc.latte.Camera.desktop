@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Camera
+Name[ru]=Камера
+Comment=Take photos with the tablet cameras
+Comment[ru]=Снимки на камеры планшета
+Exec=/usr/local/bin/latte-camera
+Icon=camera-photo
+Categories=AudioVideo;Graphics;
+X-Purism-FormFactor=Workstation;Mobile;

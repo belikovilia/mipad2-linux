@@ -1,0 +1,268 @@
+#!/usr/bin/python3
+"""Camera app for the Mi Pad 2: preview, photos, front and back camera, focus on tap."""
+import os
+import sys
+import threading
+import time
+
+import gi
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gst", "1.0")
+from gi.repository import Gdk, Gio, GLib, Gst, Gtk
+
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), "/usr/local/lib/latte"]
+import latte_camera
+
+FRONT, BACK = "ov5693", "t4ka3"
+CSS = b"""
+window, .stage { background: #000; }
+.shot { min-width: 76px; min-height: 76px; border-radius: 38px; background: #fff; border: 5px solid #888; }
+.shot:active { background: #bbb; }
+.side { min-width: 60px; min-height: 60px; border-radius: 30px; background: rgba(60,60,60,.85); color: #fff; border: none; }
+.note { color: #fff; background: rgba(0,0,0,.6); border-radius: 12px; padding: 10px 16px; }
+"""
+# Turn of the picture for each way the tablet is held (iio-sensor-proxy names). The panel is a
+# portrait one ("normal"), the sensors lie the long way, and the front one looks the other way.
+TURN = {BACK: {"right-up": 0, "normal": 90, "left-up": 180, "bottom-up": 270},
+        FRONT: {"right-up": 0, "normal": 270, "left-up": 180, "bottom-up": 90}}
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="cc.latte.Camera")
+        self.window = self.camera = None
+        self.sensor = BACK
+        self.orientation = "right-up"
+        self.busy = False
+        self.in_front = True
+        self.wanted = []  # buttons pressed while the camera was focusing or saving
+        self.last = None
+        self.tries = 0
+
+    def do_activate(self):
+        if self.window:
+            self.window.present()
+            return
+        Gst.init(None)
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, 600)
+        self.window = Gtk.ApplicationWindow(application=self, title="Камера")
+        self.window.set_icon_name("camera-photo")
+        self.window.connect("destroy", lambda _w: self.close())
+        self.window.connect("window-state-event", self.on_state)
+        # The picture is a Wayland subsurface, which covers widgets laid over it: keep them beside it
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        page.get_style_context().add_class("stage")
+        self.stage = Gtk.EventBox()
+        self.stage.get_style_context().add_class("stage")
+        self.stage.connect("button-press-event", lambda *_: self.focus())
+        self.note = Gtk.Label(halign=Gtk.Align.CENTER, valign=Gtk.Align.START, margin=8, no_show_all=True)
+        self.note.get_style_context().add_class("note")
+        page.pack_start(self.note, False, False, 0)
+        page.pack_start(self.stage, True, True, 0)
+        bar = Gtk.Box(spacing=36, halign=Gtk.Align.CENTER, valign=Gtk.Align.END, margin=10)
+        self.gallery = self.button("image-x-generic-symbolic", "side", self.open_last, "Последний снимок")
+        self.shot = self.button(None, "shot", lambda _b: self.take(), "Снять")
+        self.swap = self.button("camera-switch-symbolic", "side", lambda _b: self.switch(), "Другая камера")
+        for widget in (self.gallery, self.shot, self.swap):
+            widget.set_valign(Gtk.Align.CENTER)
+            bar.add(widget)
+        page.pack_end(bar, False, False, 0)
+        self.window.add(page)
+        self.window.show_all()
+        self.make_screen()
+        self.watch_orientation()
+        self.start()
+
+    def make_screen(self):
+        """The preview area lives as long as the window: making a new one for every camera now and
+        then breaks the Wayland connection, and the app with it."""
+        self.screen = Gst.parse_launch(
+            "appsrc name=in is-live=true format=time do-timestamp=true max-buffers=1 leaky-type=downstream "
+            "! videoflip name=flip ! videoconvert ! gtkwaylandsink name=view sync=false")
+        self.feed = self.screen.get_by_name("in")
+        self.flip = self.screen.get_by_name("flip")
+        view = self.screen.get_by_name("view").get_property("widget")
+        self.stage.add(view)
+        view.show()
+        self.screen.set_state(Gst.State.PLAYING)
+
+    def show_frame(self, sink):
+        self.feed.emit("push-sample", sink.emit("pull-sample"))
+        return Gst.FlowReturn.OK
+
+    def close(self):
+        self.stop()
+        self.screen.set_state(Gst.State.NULL)
+
+    def button(self, icon, style, action, name):
+        button = Gtk.Button()
+        if icon:
+            theme = Gtk.IconTheme.get_default()
+            icon = icon if theme.has_icon(icon) else "view-refresh-symbolic"
+            button.add(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.LARGE_TOOLBAR))
+        button.get_style_context().add_class(style)
+        button.get_accessible().set_name(name)
+        button.connect("clicked", action)
+        return button
+
+    def say(self, text, seconds=3):
+        self.note.set_text(text)
+        self.note.show()
+        mark = self.note_mark = object()
+        if seconds:
+            GLib.timeout_add_seconds(seconds, lambda: self.note_mark is mark and self.note.hide() or False)
+
+    # Orientation --------------------------------------------------------------
+
+    def watch_orientation(self):
+        try:
+            self.proxy = Gio.DBusProxy.new_for_bus_sync(
+                Gio.BusType.SYSTEM, 0, None, "net.hadess.SensorProxy", "/net/hadess/SensorProxy",
+                "net.hadess.SensorProxy", None)
+            self.proxy.call_sync("ClaimAccelerometer", None, 0, 2000, None)
+            self.proxy.connect("g-properties-changed", lambda *_: self.turn())
+        except GLib.Error:
+            self.proxy = None
+        self.turn(False)
+
+    def turn(self, apply=True):
+        value = self.proxy and self.proxy.get_cached_property("AccelerometerOrientation")
+        name = value.unpack() if value else "undefined"
+        if name in TURN[BACK] and name != self.orientation:
+            self.orientation = name
+        if apply and self.camera:
+            self.flip.set_property("video-direction", self.direction())
+
+    def direction(self):
+        """GstVideoOrientationMethod: the preview turns with the screen, the front one is a mirror."""
+        turn = TURN[self.sensor][self.orientation]
+        if self.sensor == FRONT:
+            return {0: 4, 90: 6, 180: 5, 270: 7}[turn]
+        return {0: 0, 90: 1, 180: 2, 270: 3}[turn]
+
+    # Preview ------------------------------------------------------------------
+
+    def start(self):
+        if self.camera or not self.window:
+            return
+        if self.sensor not in latte_camera.subdevices():
+            self.say("Камера не запустилась. Перезагрузите планшет; если не помогло, смотрите журнал "
+                     "latte-camera.service", 0)
+            return
+        try:
+            self.camera = latte_camera.Camera(
+                self.sensor, "videoscale method=nearest-neighbour ! video/x-raw,width=800,height=600 "
+                "! appsink name=preview emit-signals=true max-buffers=1 drop=true sync=false")
+        except (OSError, GLib.Error) as error:
+            self.say(f"Камера занята или недоступна: {error}", 0)
+            return
+        self.camera.pipeline.get_by_name("preview").connect("new-sample", self.show_frame)
+        self.flip.set_property("video-direction", self.direction())
+        bus = self.camera.pipeline.get_bus()
+        bus.add_signal_watch()
+        bus.connect("message::error", self.on_error)
+        self.camera.start()
+        GLib.timeout_add(3000, self.settled, self.camera)
+        if self.sensor == BACK:
+            GLib.timeout_add(1500, lambda: self.focus() and False)
+
+    def settled(self, camera):
+        if camera is self.camera:
+            self.tries = 0
+        return False
+
+    def stop(self):
+        camera, self.camera = self.camera, None
+        if camera:
+            camera.pipeline.get_bus().remove_signal_watch()
+            camera.stop()
+
+    def on_error(self, _bus, message):
+        self.stop()
+        if self.tries < 2:  # a sensor that has just been switched off may refuse the first start
+            self.tries += 1
+            GLib.timeout_add(1300, lambda: self.start() and False)
+        else:
+            self.say("Ошибка камеры: " + message.parse_error()[0].message, 0)
+
+    def on_state(self, _window, event):
+        # The sensor and the ISP rest while the window is out of sight
+        if event.changed_mask & Gdk.WindowState.FOCUSED:
+            self.in_front = bool(event.new_window_state & Gdk.WindowState.FOCUSED)
+            if self.busy:  # done() looks at in_front
+                return False
+            if self.in_front:
+                GLib.idle_add(self.start)
+            else:
+                GLib.idle_add(self.stop)
+        return False
+
+    def switch(self):
+        if self.busy:
+            self.wanted.append(self.switch)
+            return
+        self.stop()
+        self.sensor = FRONT if self.sensor == BACK else BACK
+        self.start()
+
+    # Focus and photos ---------------------------------------------------------
+
+    def in_background(self, work):
+        if self.busy or not self.camera:
+            return
+        self.busy = True
+
+        def run():
+            try:
+                work(self.camera)
+            except Exception as error:  # shown to the user, whatever it was
+                GLib.idle_add(self.say, f"Не получилось: {error}")
+            GLib.idle_add(done)
+
+        def done():
+            self.busy = False
+            if not self.in_front:
+                self.wanted.clear()
+                self.stop()
+            while self.wanted and not self.busy:
+                self.wanted.pop(0)()
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def focus(self):
+        if self.sensor == BACK:
+            self.in_background(lambda camera: camera.focus())
+
+    def take(self):
+        if self.busy:
+            self.wanted.append(self.take)
+            return
+
+        def work(camera):
+            folder = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES) or GLib.get_home_dir()
+            folder = os.path.join(folder, "Камера")
+            os.makedirs(folder, exist_ok=True)
+            name = os.path.join(folder, time.strftime("%Y-%m-%d_%H-%M-%S"))
+            path, copy = name + ".jpg", 2
+            while os.path.exists(path):  # another photo in the same second
+                path, copy = f"{name}_{copy}.jpg", copy + 1
+            camera.save(path, TURN[self.sensor][self.orientation])
+            self.last = path
+            GLib.idle_add(self.say, "Снимок сохранён")
+
+        self.in_background(work)
+
+    def open_last(self, _button):
+        if self.last and os.path.exists(self.last):
+            Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(self.last), None)
+        else:
+            self.say("Снимков пока нет: они сохраняются в «Изображения/Камера»")
+
+
+if __name__ == "__main__":
+    GLib.set_prgname("cc.latte.Camera")
+    sys.exit(App().run(sys.argv))

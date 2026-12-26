@@ -1,0 +1,44 @@
+--- a/drivers/power/supply/bq25890_charger.c
++++ b/drivers/power/supply/bq25890_charger.c
+@@ -938,6 +938,7 @@
+ static int bq25890_hw_init(struct bq25890_device *bq)
+ {
+ 	int ret;
++	u32 iinlim;
+ 
+ 	if (!bq->skip_reset) {
+ 		ret = bq25890_chip_reset(bq);
+@@ -983,6 +984,23 @@
+ 		return ret;
+ 	}
+ 
++	/*
++	 * Some boards detect wall chargers as a plain USB port, and with a worn
++	 * battery 500 mA is not enough to get through booting. If the charger
++	 * can not deliver the raised current, the input voltage loop of the
++	 * chip lowers it again.
++	 */
++	if (bq->state.online &&
++	    !device_property_read_u32(bq->dev, "linux,boot-iinlim-microamp", &iinlim)) {
++		ret = bq25890_field_read(bq, F_IINLIM);
++		if (ret >= 0 && bq25890_find_val(ret, TBL_IINLIM) < iinlim) {
++			dev_info(bq->dev, "Raising input current limit from %u to %u uA\n",
++				 bq25890_find_val(ret, TBL_IINLIM), iinlim);
++			bq25890_field_write(bq, F_IINLIM,
++					    bq25890_find_idx(iinlim, TBL_IINLIM));
++		}
++	}
++
+ 	return 0;
+ }
+ 
+--- a/drivers/i2c/busses/i2c-cht-wc.c
++++ b/drivers/i2c/busses/i2c-cht-wc.c
+@@ -328,6 +328,7 @@
+ static const struct property_entry xiaomi_mipad2_props[] = {
+ 	PROPERTY_ENTRY_BOOL("linux,skip-reset"),
+ 	PROPERTY_ENTRY_BOOL("linux,read-back-settings"),
++	PROPERTY_ENTRY_U32("linux,boot-iinlim-microamp", 1500000),
+ 	{ }
+ };
+ 

@@ -1,0 +1,54 @@
+--- a/drivers/staging/media/atomisp/pci/atomisp_ioctl.c
++++ b/drivers/staging/media/atomisp/pci/atomisp_ioctl.c
+@@ -1356,9 +1356,22 @@
+ static long atomisp_vidioc_default(struct file *file, void *fh,
+ 				   bool valid_prio, unsigned int cmd, void *arg)
+ {
+-	/* Disable all private IOCTLs for now! */
+-	if (cmd)
++	/*
++	 * Only the two colour settings a camera app cannot do without are open:
++	 * both take a plain struct, with no pointers inside.
++	 */
++	switch (cmd) {
++	case ATOMISP_IOC_S_BLACK_LEVEL_COMP:
++		if (((struct atomisp_ob_config *)arg)->mode > atomisp_ob_mode_fixed)
++			return -EINVAL;
++		break;
++	case ATOMISP_IOC_S_ISP_WHITE_BALANCE:
++		if (((struct atomisp_wb_config *)arg)->integer_bits > 3)
++			return -EINVAL;
++		break;
++	default:
+ 		return -EINVAL;
++	}
+ 
+ 	struct video_device *vdev = video_devdata(file);
+ 	struct atomisp_sub_device *asd = atomisp_to_video_pipe(vdev)->asd;
+--- a/drivers/staging/media/atomisp/pci/atomisp_csi2_bridge.c
++++ b/drivers/staging/media/atomisp/pci/atomisp_csi2_bridge.c
+@@ -360,6 +360,7 @@
+ 	 * an i2c-client for the VCM, so it is disabled for now.
+ 	 */
+ 	ATOMISP_SENSOR_CONFIG("INT33BE", 2, false),	/* OV5693 */
++	ATOMISP_SENSOR_CONFIG("XMCC0003", 4, true),	/* T4KA3 with a DW9761 focus motor */
+ 	{}
+ };
+ 
+--- a/drivers/media/i2c/t4ka3.c
++++ b/drivers/media/i2c/t4ka3.c
+@@ -561,10 +561,11 @@
+ 	struct t4ka3_data *sensor = to_t4ka3_sensor(sd);
+ 	int ret;
+ 
+-	ret = pm_runtime_get_sync(sensor->sd.dev);
+-	if (ret < 0) {
++	/* Not get_sync(): its 1 for "already active" would make cci_*() skip every write */
++	ret = pm_runtime_resume_and_get(sensor->sd.dev);
++	if (ret) {
+ 		dev_err(sensor->dev, "power-up err.\n");
+-		goto error_powerdown;
++		return ret;
+ 	}
+ 
+ 	cci_multi_reg_write(sensor->regmap, t4ka3_init_config,

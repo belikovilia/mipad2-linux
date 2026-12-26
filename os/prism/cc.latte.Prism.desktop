@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Prism Desktop
+Comment=Home Assistant buttons
+Comment[ru]=Кнопки умного дома
+Exec=env PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring XDG_SESSION_TYPE=wayland /opt/prism-desktop/AppRun
+Icon=/opt/prism-desktop/prism-desktop.png
+Categories=Utility;
+StartupWMClass=prism-desktop
+X-Purism-FormFactor=Workstation;Mobile;
