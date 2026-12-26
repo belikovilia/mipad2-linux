@@ -52,6 +52,17 @@ gsettings set org.gnome.settings-daemon.plugins.power power-button-action nothin
 ```
 Расход с погашенной подсветкой выше, чем с выключенной панелью. Насколько, не измерено.
 
+## Оформление Ubuntu
+```bash
+sudo apt install --no-install-recommends yaru-theme-gtk yaru-theme-icon yaru-theme-sound ubuntu-wallpapers
+gsettings set org.gnome.desktop.interface gtk-theme Yaru-dark
+gsettings set org.gnome.desktop.interface icon-theme Yaru-dark
+gsettings set org.gnome.desktop.interface cursor-theme Yaru
+gsettings set org.gnome.desktop.interface font-name 'Ubuntu Sans 10'
+gsettings set org.gnome.desktop.background picture-uri file:///usr/share/backgrounds/warty-final-ubuntu.png
+gsettings set org.gnome.desktop.background picture-uri-dark file:///usr/share/backgrounds/warty-final-ubuntu.png
+```
+
 ## Русский интерфейс
 Минимальный образ Ubuntu вырезает все переводы при установке пакетов. Скопируйте `zz-keep-ru` в `/etc/dpkg/dpkg.cfg.d/zz-keep-ru`; у пакетов, поставленных раньше, перевод вернётся после `sudo apt install --reinstall <пакет>`.
 
