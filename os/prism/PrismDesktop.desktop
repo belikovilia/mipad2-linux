@@ -9,3 +9,9 @@ Categories=Utility;
 StartupNotify=true
 StartupWMClass=PrismDesktop
 X-Purism-FormFactor=Workstation;Mobile;
+Actions=scale;
+
+[Desktop Action scale]
+Name=Window size
+Name[ru]=Размер окна
+Exec=/usr/local/bin/latte-prism-scale

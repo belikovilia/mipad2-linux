@@ -106,6 +106,13 @@ def activate(app: Gtk.Application) -> None:
         running[0] = True
         open_web(w)
 
+    def full_screen(*_):  # Phosh takes it away when another window opens above
+        if running[0]:
+            w.fullscreen()
+        return False
+
+    w.connect("focus-in-event", full_screen)
+
     def check_power():
         try:
             s = json.loads(Path("/run/latte-power.json").read_text())
