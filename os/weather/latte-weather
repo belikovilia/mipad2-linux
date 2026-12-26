@@ -1,0 +1,556 @@
+#!/usr/bin/python3 -I
+"""Forecasts of several weather services side by side. The city comes from GNOME Weather."""
+import json
+import math
+import os
+import statistics
+import sys
+import threading
+import time
+import urllib.request
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "latte-weather.json"
+FRESH = 15 * 60     # seconds; the services update hourly at most
+DAYS = 5
+HOURS = 48
+WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+
+# id: (short name, what stands behind it, line colour)
+SOURCES = {
+    "metno": ("Yr", "Норвегия, MET", (0.39, 0.89, 0.74)),
+    "ecmwf_ifs025": ("ECMWF", "Европейский центр", (0.36, 0.66, 1.0)),
+    "icon_seamless": ("ICON", "Германия, DWD", (1.0, 0.76, 0.28)),
+    "gfs_seamless": ("GFS", "США, NOAA", (1.0, 0.45, 0.42)),
+    "wttr": ("WWO", "World Weather Online", (0.78, 0.56, 1.0)),
+}
+MODELS = ("ecmwf_ifs025", "icon_seamless", "gfs_seamless")
+
+# Every service names the sky in its own way; all of them are reduced to these, worst last
+SKY = ["clear", "partly", "cloudy", "fog", "rain", "snow", "storm"]
+SKY_TEXT = {"clear": "ясно", "partly": "облачно с прояснениями", "cloudy": "пасмурно", "fog": "туман",
+            "rain": "дождь", "snow": "снег", "storm": "гроза"}
+SKY_ICON = {"clear": "weather-clear", "partly": "weather-few-clouds", "cloudy": "weather-overcast",
+            "fog": "weather-fog", "rain": "weather-showers", "snow": "weather-snow", "storm": "weather-storm"}
+
+
+# --- the services: each returns {"now": {...} or None, "hours": [[unix time, °C, mm, m/s, sky], ...]}
+
+def fetch(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "latte-weather/1.0", "Accept": "application/json"})
+    with urllib.request.urlopen(request, timeout=20) as answer:
+        return json.load(answer)
+
+
+def wmo_sky(code):
+    if code is None:
+        return None
+    if code <= 1:
+        return "clear"
+    if code <= 3:
+        return "partly" if code == 2 else "cloudy"
+    if code in (45, 48):
+        return "fog"
+    if code >= 95:
+        return "storm"
+    return "snow" if 71 <= code <= 77 or code in (85, 86) else "rain"
+
+
+def met_sky(symbol):
+    if not symbol:
+        return None
+    for word, sky in (("thunder", "storm"), ("snow", "snow"), ("sleet", "snow"), ("rain", "rain"), ("fog", "fog"),
+                      ("partlycloudy", "partly"), ("cloudy", "cloudy")):
+        if word in symbol:
+            return sky
+    return "clear"
+
+
+def wwo_sky(code):
+    code = int(code)
+    if code in (200, 386, 389, 392, 395):
+        return "storm"
+    if code in (143, 248, 260):
+        return "fog"
+    if code in (179, 182, 185, 227, 230, 281, 284, 317, 320, 350, 362, 365, 374, 377) or 323 <= code <= 338 \
+            or code in (368, 371):
+        return "snow"
+    return {113: "clear", 116: "partly", 119: "cloudy", 122: "cloudy"}.get(code, "rain")
+
+
+def from_metno(lat, lon):
+    data = fetch(f"https://api.met.no/weatherapi/locationforecast/2.0/compact?lat={lat}&lon={lon}")
+    hours = []
+    for item in data["properties"]["timeseries"]:
+        stamp = datetime.fromisoformat(item["time"].replace("Z", "+00:00")).timestamp()
+        here = item["data"]["instant"]["details"]
+        span, ahead = next(((n, item["data"][f"next_{n}_hours"]) for n in (1, 6)
+                            if f"next_{n}_hours" in item["data"]), (0, None))
+        rain = ahead["details"].get("precipitation_amount") if ahead else None
+        sky = met_sky(ahead["summary"]["symbol_code"]) if ahead else None
+        hours.append([stamp, here["air_temperature"], rain, here.get("wind_speed"), sky])
+    return {"metno": {"now": None, "hours": hours}}
+
+
+def from_open_meteo(lat, lon):
+    fields = "temperature_2m,precipitation,wind_speed_10m,weather_code"
+    data = fetch("https://api.open-meteo.com/v1/forecast?"
+                 f"latitude={lat}&longitude={lon}&hourly={fields}&models={','.join(MODELS)}"
+                 f"&wind_speed_unit=ms&timeformat=unixtime&timezone=auto&forecast_days={DAYS + 1}")["hourly"]
+    result = {}
+    for model in MODELS:
+        rows = zip(data["time"], *(data[f"{field}_{model}"] for field in fields.split(",")))
+        result[model] = {"now": None, "hours": [[t, c, mm, wind, wmo_sky(code)]
+                                                for t, c, mm, wind, code in rows if c is not None]}
+    return result
+
+
+def from_wttr(lat, lon):
+    data = fetch(f"https://wttr.in/{lat},{lon}?format=j1")
+    data = data.get("data", data)
+    hours = []
+    for day in data["weather"]:
+        midnight = datetime.fromisoformat(day["date"])      # the city's own time, as on the tablet
+        for hour in day["hourly"]:
+            moment = midnight + timedelta(hours=int(hour["time"]) // 100)
+            hours.append([moment.timestamp(), float(hour["tempC"]), float(hour["precipMM"]),
+                          round(float(hour["windspeedKmph"]) / 3.6, 1), wwo_sky(hour["weatherCode"])])
+    here = data["current_condition"][0]
+    now = {"temp": float(here["temp_C"]), "wind": round(float(here["windspeedKmph"]) / 3.6, 1),
+           "sky": wwo_sky(here["weatherCode"])}
+    return {"wttr": {"now": now, "hours": hours}}
+
+
+def from_airport(lat, lon):
+    """Not a forecast but a measurement: the report of the nearest airport within about 100 km."""
+    box = f"{lat - 1:.2f},{lon - 1.4:.2f},{lat + 1:.2f},{lon + 1.4:.2f}"
+    reports = fetch(f"https://aviationweather.gov/api/data/metar?bbox={box}&format=json&hours=2")
+    reports = [r for r in reports if r.get("temp") is not None]
+    if not reports:
+        return {}
+
+    def distance(report):
+        return math.hypot(report["lat"] - lat, (report["lon"] - lon) * math.cos(math.radians(lat)))
+
+    best = min(reports, key=lambda r: (round(distance(r), 2), -r["obsTime"]))
+    wind = best.get("wspd")
+    return {"airport": {"name": best["name"].split(",")[0].replace(" Intl", ""), "temp": best["temp"],
+                        "wind": None if wind is None else round(wind * 0.5144, 1), "time": best["obsTime"]}}
+
+
+def load(lat, lon):
+    """All services at once; one that does not answer only leaves its column empty."""
+    result, lock = {}, threading.Lock()
+
+    def run(source):
+        try:
+            part = source(lat, lon)
+        except Exception as error:      # network, a changed format: the others still count
+            print(f"{source.__name__}: {error}", file=sys.stderr)
+            return
+        with lock:
+            result.update(part)
+
+    threads = [threading.Thread(target=run, args=(s,), daemon=True)
+               for s in (from_metno, from_open_meteo, from_wttr, from_airport)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(25)
+    with lock:
+        return dict(result)
+
+
+# --- comparing
+
+def at(source, moment):
+    """The source's values at a moment: the temperature between two points, the rest from the nearer one."""
+    hours = source["hours"]
+    for before, after in zip(hours, hours[1:]):
+        if before[0] <= moment <= after[0]:
+            share = (moment - before[0]) / ((after[0] - before[0]) or 1)
+            near = before if share < 0.5 else after
+            return {"temp": before[1] + (after[1] - before[1]) * share, "wind": near[3], "sky": near[4] or before[4]}
+    return None
+
+
+def current(source, now):
+    return source["now"] or at(source, now)
+
+
+def day_summary(source, date):
+    """Highest and lowest temperature, precipitation and the main sky of one day; None if it is not covered."""
+    start = datetime.combine(date, datetime.min.time()).timestamp()
+    rows = [h for h in source["hours"] if start <= h[0] < start + 86400]
+    # the end of a forecast covers only a part of its last day
+    if not rows or source["hours"][-1][0] < start + 18 * 3600:
+        return None
+    temps = [h[1] for h in rows]
+    light = [h[4] for h in rows if h[4] and 9 <= datetime.fromtimestamp(h[0]).hour <= 21] or \
+            [h[4] for h in rows if h[4]]
+    wet = [s for s in light if s in ("rain", "snow", "storm")]
+    rain = sum(h[2] or 0 for h in rows)
+    if wet and rain >= 0.2:
+        sky = max(wet, key=SKY.index)
+    else:
+        sky = Counter(s for s in light if s not in wet).most_common(1)
+        sky = sky[0][0] if sky else (light[0] if light else None)
+    return {"high": max(temps), "low": min(temps), "rain": rain, "sky": sky}
+
+
+def degrees(value):
+    text = f"{value:.0f}"
+    return ("0" if text == "-0" else text.replace("-", "−")) + "°"
+
+
+def amount(value, unit):
+    return f"{value:.1f}".replace(".", ",") + f"\u00a0{unit}"
+
+
+def place():
+    """(name, latitude, longitude) of the first city in GNOME Weather, rounded to about a kilometre."""
+    from gi.repository import Gio
+    source = Gio.SettingsSchemaSource.get_default()
+    if source and source.lookup("org.gnome.Weather", True):
+        for entry in Gio.Settings.new("org.gnome.Weather").get_value("locations").unpack():
+            try:
+                name, _, _, own, station = entry[1]
+                lat, lon = (own or station)[0]
+                return name, round(math.degrees(lat), 2), round(math.degrees(lon), 2)
+            except (IndexError, TypeError, ValueError):
+                continue
+    return None
+
+
+def city_name(where):
+    """The name in the language of the system, if the GNOME city list has it."""
+    try:
+        import gi
+        gi.require_version("GWeather", "4.0")
+        from gi.repository import GWeather
+        near = GWeather.Location.get_world().find_nearest_city(*where[1:])
+        lat, lon = near.get_coords()
+        if math.hypot(lat - where[1], lon - where[2]) < 0.2:
+            return near.get_name()
+    except Exception as error:      # no such library: the saved name will do
+        print(error, file=sys.stderr)
+    return where[0]
+
+
+def cached(where):
+    try:
+        saved = json.loads(CACHE.read_text())
+        return saved if saved["place"] == list(where) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def dump():
+    where = place()
+    if where is None:
+        sys.exit("no city in GNOME Weather")
+    data, now = load(*where[1:]), time.time()
+    print(city_name(where), data.get("airport"))
+    for key, (name, *_) in SOURCES.items():
+        if key in data:
+            print(name, current(data[key], now),
+                  [day_summary(data[key], (datetime.now() + timedelta(days=d)).date()) for d in range(DAYS)])
+        else:
+            print(name, "no answer")
+
+
+CSS = b"""
+window, .page { background: #101a28; color: #f4f8ff; }
+headerbar { background: #101a28; border: none; box-shadow: none; min-height: 40px; }
+headerbar .title { color: #f4f8ff; }
+headerbar button { background: none; border: none; box-shadow: none; color: #f4f8ff; }
+.card { background: #182639; border-radius: 14px; padding: 12px 14px; }
+.big { font-size: 60px; font-weight: 300; }
+.head { font-size: 15px; font-weight: bold; }
+.text { font-size: 15px; }
+.dim { font-size: 12px; color: #a0b3c9; }
+.temp { font-size: 19px; font-weight: bold; }
+.low { font-size: 15px; color: #a0b3c9; }
+.rain { font-size: 12px; color: #7cc4ff; }
+"""
+
+
+def main():
+    import gi
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, Gio, GLib, Gtk
+
+    # Importing Gtk drops this from the process environment. Without it a second tap on
+    # the icon cannot raise the window that is already open.
+    if startup_id := os.environ.get("DESKTOP_STARTUP_ID"):
+        os.environ["DESKTOP_STARTUP_ID"] = startup_id
+
+    def label(text, style, align=0.0, wrap=False):
+        widget = Gtk.Label(label=text, xalign=align, wrap=wrap)
+        widget.get_style_context().add_class(style)
+        return widget
+
+    def icon(sky, size):
+        name = SKY_ICON.get(sky, "weather-severe-alert")
+        theme = Gtk.IconTheme.get_default()
+        image = Gtk.Image.new_from_icon_name(name if theme.has_icon(name) else name + "-symbolic", Gtk.IconSize.DND)
+        image.set_pixel_size(size)
+        return image
+
+    def card():
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.get_style_context().add_class("card")
+        return box
+
+    def rgb(color):
+        return "#" + "".join(f"{round(c * 255):02x}" for c in color)
+
+    def source_head(key):
+        name, about, color = SOURCES[key]
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        title = label("", "head", 0.5)
+        title.set_markup(f'<span foreground="{rgb(color)}">●</span> {name}')
+        box.add(title)
+        about = label(about, "dim", 0.5, wrap=True)
+        about.set_justify(Gtk.Justification.CENTER)
+        box.add(about)
+        return box
+
+    class Window(Gtk.ApplicationWindow):
+        def __init__(self, app):
+            super().__init__(application=app, title="Погода: сравнение", default_width=900, default_height=640)
+            header = Gtk.HeaderBar(title="Погода: сравнение", show_close_button=True)
+            self.again = Gtk.Button.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.BUTTON)
+            self.again.set_relief(Gtk.ReliefStyle.NONE)
+            self.again.connect("clicked", lambda *_: self.refresh(True))
+            header.pack_start(self.again)
+            self.set_titlebar(header)
+            self.page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=10)
+            # a floating window starts from the smallest size, so that has to be a usable one
+            scroll = Gtk.ScrolledWindow(min_content_width=640, min_content_height=480)
+            scroll.get_style_context().add_class("page")
+            scroll.add(self.page)
+            self.add(scroll)
+            self.data, self.taken, self.busy, self.closed = {}, 0, False, False
+            self.where = place()
+            self.connect("destroy", lambda *_: setattr(self, "closed", True))
+            self.connect("focus-in-event", lambda *_: self.refresh(False))
+            if self.where and (saved := cached(self.where)):
+                self.data, self.taken = saved["data"], saved["taken"]
+            self.build()
+            self.show_all()
+            self.refresh(False)
+
+        def refresh(self, asked):
+            where = place()
+            if where != self.where:
+                self.where, self.data, self.taken = where, {}, 0
+            if self.where is None or self.busy or (not asked and time.time() - self.taken < FRESH):
+                return False
+            self.busy = True
+            self.again.set_sensitive(False)
+            threading.Thread(target=self.work, args=(self.where,), daemon=True).start()
+            return False
+
+        def work(self, where):
+            data = load(*where[1:])
+            if data:
+                try:
+                    CACHE.parent.mkdir(parents=True, exist_ok=True)
+                    CACHE.write_text(json.dumps({"place": where, "taken": time.time(), "data": data}))
+                except OSError as error:
+                    print(error, file=sys.stderr)
+            GLib.idle_add(self.done, data)
+
+        def done(self, data):
+            if self.closed:
+                return GLib.SOURCE_REMOVE
+            self.busy = False
+            self.again.set_sensitive(True)
+            if data:
+                self.data, self.taken = data, time.time()
+            self.build(failed=not data)
+            return GLib.SOURCE_REMOVE
+
+        def build(self, failed=False):
+            for child in self.page.get_children():
+                child.destroy()
+            keys = [k for k in SOURCES if k in self.data and self.data[k]["hours"]]
+            if not keys:
+                text = "Добавьте город в приложении «Погода»: он берётся оттуда." if self.where is None else \
+                    "Источники не ответили. Проверьте Wi-Fi и нажмите кнопку обновления." if failed else "Загружаю прогнозы…"
+                box = card()
+                box.add(label(text, "text", wrap=True))
+                self.page.add(box)
+            else:
+                self.page.add(self.summary(keys))
+                self.page.add(self.table(keys))
+                self.page.add(self.chart(keys))
+            self.page.show_all()
+
+        def summary(self, keys):
+            now = time.time()
+            states = {k: s for k in keys if (s := current(self.data[k], now))}
+            box = card()
+            row = Gtk.Box(spacing=18)
+            box.add(row)
+            if states:
+                temps = [s["temp"] for s in states.values()]
+                sky = Counter(s["sky"] for s in states.values() if s["sky"]).most_common(1)
+                sky = sky[0][0] if sky else None
+                row.add(icon(sky, 72))
+                row.add(label(degrees(statistics.median(temps)), "big"))
+                words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, spacing=2)
+                words.add(label(f"{city_name(self.where)}, "
+                                f"{SKY_TEXT.get(sky, 'сейчас')}", "head"))
+                low, high = min(temps), max(temps)
+                words.add(label("Все источники сходятся" if high - low < 2 else
+                                f"Источники расходятся: от {degrees(low)} до {degrees(high)}", "text", wrap=True))
+                port = self.data.get("airport")
+                if port:
+                    wind = f", ветер {amount(port['wind'], 'м/с')}" if port["wind"] is not None else ""
+                    clock = datetime.fromtimestamp(port["time"]).strftime("%H:%M")
+                    words.add(label(f"Измерено в аэропорту {port['name']} в {clock}: {degrees(port['temp'])}{wind}",
+                                    "text", wrap=True))
+                words.add(label("Обновлено в " + datetime.fromtimestamp(self.taken).strftime("%H:%M"), "dim"))
+                row.pack_start(words, True, True, 0)
+            return box
+
+        def table(self, keys):
+            grid = Gtk.Grid(row_spacing=12, column_spacing=6)
+            grid.attach(label("", "dim"), 0, 0, 1, 1)
+            for x, key in enumerate(keys, 1):
+                head = source_head(key)
+                head.set_hexpand(True)
+                grid.attach(head, x, 0, 1, 1)
+            now = time.time()
+            grid.attach(label("Сейчас", "head"), 0, 1, 1, 1)
+            for x, key in enumerate(keys, 1):
+                state = current(self.data[key], now)
+                cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+                if state:
+                    line = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+                    line.add(icon(state["sky"], 26))
+                    line.add(label(degrees(state["temp"]), "temp"))
+                    cell.add(line)
+                    if state["wind"] is not None:
+                        cell.add(label(amount(state["wind"], "м/с"), "dim", 0.5))
+                else:
+                    cell.add(label("нет данных", "dim", 0.5))
+                grid.attach(cell, x, 1, 1, 1)
+            today = datetime.now().date()
+            for n in range(DAYS):
+                date = today + timedelta(days=n)
+                day = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+                day.add(label(("Сегодня", "Завтра")[n] if n < 2 else WEEKDAYS[date.weekday()], "head"))
+                day.add(label(f"{date.day}.{date.month:02d}", "dim"))
+                grid.attach(day, 0, n + 2, 1, 1)
+                for x, key in enumerate(keys, 1):
+                    total = day_summary(self.data[key], date)
+                    cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, valign=Gtk.Align.CENTER)
+                    if total:
+                        line = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+                        line.add(icon(total["sky"], 26))
+                        line.add(label(degrees(total["high"]), "temp"))
+                        line.add(label(degrees(total["low"]), "low"))
+                        cell.add(line)
+                        if total["rain"] >= 0.1:
+                            cell.add(label(amount(total["rain"], "мм"), "rain", 0.5))
+                    else:
+                        cell.add(label("—", "dim", 0.5))
+                    grid.attach(cell, x, n + 2, 1, 1)
+            box = card()
+            box.add(grid)
+            return box
+
+        def chart(self, keys):
+            box = card()
+            box.add(label("Температура на двое суток", "head"))
+            area = Gtk.DrawingArea()
+            area.set_size_request(-1, 230)
+            area.connect("draw", self.draw, keys)
+            box.add(area)
+            return box
+
+        def draw(self, area, cr, keys):
+            width, height = area.get_allocated_width(), area.get_allocated_height()
+            left, right, top, bottom = 40, 10, 10, 26
+            begin = time.time()
+            end = begin + HOURS * 3600
+            lines = {}
+            for key in keys:
+                hours = self.data[key]["hours"]
+                points = [(h[0], h[1]) for h in hours if begin < h[0] <= end]
+                state = at(self.data[key], begin)
+                lines[key] = ([(begin, state["temp"])] if state else []) + points
+            values = [v for points in lines.values() for _, v in points]
+            if not values:
+                return False
+            step = 5 if max(values) - min(values) > 8 else 2
+            low = math.floor(min(values) / step) * step
+            high = max(math.ceil(max(values) / step) * step, low + step)
+
+            def px(t):
+                return left + (t - begin) / (end - begin) * (width - left - right)
+
+            def py(v):
+                return top + (high - v) / (high - low) * (height - top - bottom)
+
+            cr.select_font_face("Ubuntu")
+            cr.set_font_size(12)
+            cr.set_line_width(1)
+            for v in range(low, high + 1, step):
+                cr.set_source_rgba(1, 1, 1, 0.22 if v == 0 else 0.09)
+                cr.move_to(left, py(v))
+                cr.line_to(width - right, py(v))
+                cr.stroke()
+                cr.set_source_rgb(0.63, 0.70, 0.79)
+                text = degrees(v)
+                cr.move_to(left - 8 - cr.text_extents(text).x_advance, py(v) + 4)
+                cr.show_text(text)
+            tick = datetime.fromtimestamp(begin).replace(minute=0, second=0, microsecond=0)
+            while (tick := tick + timedelta(hours=1)).timestamp() <= end:
+                if tick.hour % 6:
+                    continue
+                x = px(tick.timestamp())
+                cr.set_source_rgba(1, 1, 1, 0.22 if tick.hour == 0 else 0.06)
+                cr.move_to(x, top)
+                cr.line_to(x, height - bottom)
+                cr.stroke()
+                text = WEEKDAYS[tick.weekday()] if tick.hour == 0 else f"{tick.hour}:00"
+                extent = cr.text_extents(text).x_advance
+                if left <= x - extent / 2 and x + extent / 2 <= width:
+                    cr.set_source_rgb(0.63, 0.70, 0.79)
+                    cr.move_to(x - extent / 2, height - 7)
+                    cr.show_text(text)
+            cr.set_line_width(2.5)
+            cr.set_line_join(1)
+            for key, points in lines.items():
+                cr.set_source_rgba(*SOURCES[key][2], 0.95)
+                for n, (t, v) in enumerate(points):
+                    (cr.line_to if n else cr.move_to)(px(t), py(v))
+                cr.stroke()
+            return False
+
+    def activate(app):
+        window = app.get_active_window()
+        if window is None:
+            provider = Gtk.CssProvider()
+            provider.load_from_data(CSS)
+            Gtk.StyleContext.add_provider_for_screen(
+                Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            window = Window(app)
+        window.present()
+
+    GLib.set_prgname("cc.latte.Weather")
+    GLib.set_application_name("Погода: сравнение")
+    app = Gtk.Application(application_id="cc.latte.Weather", flags=Gio.ApplicationFlags.FLAGS_NONE)
+    app.connect("activate", activate)
+    return app.run(None)
+
+
+if __name__ == "__main__":
+    sys.exit(dump() if sys.argv[1:] == ["--dump"] else main())

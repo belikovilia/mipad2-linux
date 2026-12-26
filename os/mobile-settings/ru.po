@@ -1,0 +1,523 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) 2024
+# This file is distributed under the same license as the phosh-mobile-settings package.
+# Vladimir Vaskov <rirusha@altlinux.org>, 2024.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: phosh-mobile-settings\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2024-04-05 19:52+0600\n"
+"PO-Revision-Date: 2026-02-13 16:33+0300\n"
+"Last-Translator: Artur So <arturios2005@mail.ru>\n"
+"Language-Team: Russian\n"
+"Language: ru\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && "
+"n%10<=4 && (n%100<12 || n%100>14) ? 1 : 2);\n"
+"X-Generator: Poedit 3.8\n"
+
+#: data/mobi.phosh.MobileSettings.desktop.in:2
+#: src/ui/mobile-settings-window.ui:6
+msgid "Mobile Settings"
+msgstr "Мобильные настройки"
+
+#: data/mobi.phosh.MobileSettings.desktop.in:11
+msgid "Mobile;Preferences;MobileSettings;"
+msgstr "Мобильные;Настройки;МобильныеНастройки;"
+
+#: data/mobi.phosh.MobileSettings.metainfo.xml.in:4
+msgid "Phosh Mobile Settings"
+msgstr "Мобильные настройки Phosh"
+
+#: data/mobi.phosh.MobileSettings.metainfo.xml.in:8
+msgid ""
+"This app allows you to configure some aspects of Phosh that would otherwise "
+"require command line usage."
+msgstr ""
+"Приложение позволяет настраивать некоторые аспекты Phosh, для настройки "
+"которых нужно использование терминала."
+
+#: data/mobi.phosh.MobileSettings.metainfo.xml.in:13
+msgid "Advanced settings for Mobile devices using Phosh"
+msgstr "Расширенные настройки для мобильных устройств, использующих Phosh"
+
+#: data/mobi.phosh.MobileSettings.metainfo.xml.in:40
+msgid "Available panels"
+msgstr "Доступные панели"
+
+#: data/mobi.phosh.MobileSettings.metainfo.xml.in:44
+msgid "Compositor panel"
+msgstr "Панель композитора"
+
+#: data/mobi.phosh.MobileSettings.metainfo.xml.in:48
+msgid "Feedback panel"
+msgstr "Панель обратной связи"
+
+#: plugins/librem5/ms-plugin-librem5-panel.c:214
+#, c-format
+msgid "Critical temperature is %.2f°C"
+msgstr "Критическая температура – %.2f°C"
+
+#: src/gtk/help-overlay.ui:11
+msgctxt "shortcut window"
+msgid "General"
+msgstr "Общие"
+
+#: src/gtk/help-overlay.ui:14
+msgctxt "shortcut window"
+msgid "Show Shortcuts"
+msgstr "Показать комбинаци клавиш"
+
+#: src/gtk/help-overlay.ui:20
+msgctxt "shortcut window"
+msgid "Quit"
+msgstr "Выйти"
+
+#: src/mobile-settings-application.c:28
+msgid "- Manage your mobile settings"
+msgstr "- Управление мобильными настройками"
+
+#: src/mobile-settings-window.c:77
+msgid "Device"
+msgstr "Устройство"
+
+#: src/ms-feedback-panel.c:135
+msgid "Sound file does not exist"
+msgstr "Аудиофайл не существует"
+
+#: src/ms-feedback-panel.c:137
+msgid "Sound file is corrupt"
+msgstr "Аудиофайл поврежден"
+
+#: src/ms-feedback-panel.c:139
+msgid "Failed to play sound"
+msgstr "Ошибка при воспроизвести аудио"
+
+#: src/ms-feedback-panel.c:178
+#, c-format
+msgid "Playing %s"
+msgstr "Играет %s"
+
+#: src/ms-feedback-panel.c:339 src/ms-feedback-panel.c:347
+msgid "none"
+msgstr "отсутствует"
+
+#: src/ms-feedback-panel.c:341
+msgid "low"
+msgstr "низкая"
+
+#. 1.0
+#: src/ms-feedback-panel.c:343 src/ui/ms-osk-panel.ui:36
+msgid "normal"
+msgstr "нормальная"
+
+#: src/ms-feedback-panel.c:345
+msgid "critical"
+msgstr "критическая"
+
+#: src/ms-sensor-panel.c:92
+msgid "Normal"
+msgstr "Портретная"
+
+#: src/ms-sensor-panel.c:94
+msgid "Bottom up"
+msgstr "Портретная перевернутая"
+
+#: src/ms-sensor-panel.c:96
+msgid "Left up"
+msgstr "Альбомная (правая)"
+
+#: src/ms-sensor-panel.c:98
+msgid "Right up"
+msgstr "Альбомная (левая)"
+
+#: src/ms-sensor-panel.c:100
+msgid "Undefined"
+msgstr "Неоопределенная"
+
+#: src/ms-sensor-panel.c:135
+msgid "Near"
+msgstr "Близко"
+
+#: src/ms-sensor-panel.c:135
+msgid "Far"
+msgstr "Далеко"
+
+#: src/ms-sensor-panel.c:253
+msgid "Updating…"
+msgstr "Обновление…"
+
+#: src/ms-sensor-panel.c:269 src/ms-sensor-panel.c:270
+#: src/ms-sensor-panel.c:271
+msgid "Not available"
+msgstr "Недоступно"
+
+#: src/ms-sound-row.c:127
+msgid "Custom"
+msgstr "Пользовательская"
+
+#: src/ms-sound-row.c:308
+msgid "Choose sound file"
+msgstr "Выбрать аудиофайл"
+
+#: src/ms-util.c:149
+msgid "Full"
+msgstr "Полный"
+
+#: src/ms-util.c:151
+msgid "Quiet"
+msgstr "Тихий"
+
+#: src/ms-util.c:153
+msgid "Silent"
+msgstr "Беззвучный"
+
+#: src/ui/mobile-settings-window.ui:74
+msgid "Welcome"
+msgstr "Добро пожаловать"
+
+#: src/ui/mobile-settings-window.ui:80
+msgid "Welcome to Mobile Settings"
+msgstr "Добро пожаловать в Мобильные настройки"
+
+#: src/ui/mobile-settings-window.ui:81
+msgid "Tweak advanced mobile settings"
+msgstr "Изменение расширенных мобильных настроек"
+
+#: src/ui/mobile-settings-window.ui:89
+msgid "Applications"
+msgstr "Приложения"
+
+#: src/ui/mobile-settings-window.ui:100
+msgid "Feedback"
+msgstr "Обратная связь"
+
+#: src/ui/mobile-settings-window.ui:111
+msgid "Compositor"
+msgstr "Композитор"
+
+#: src/ui/mobile-settings-window.ui:122
+msgid "Lockscreen"
+msgstr "Экран блокировки"
+
+#: src/ui/mobile-settings-window.ui:133
+msgid "Convergence"
+msgstr "Конвергенция"
+
+#: src/ui/mobile-settings-window.ui:144
+msgid "On Screen Keyboard"
+msgstr "Экранная клавиатура"
+
+#: src/ui/mobile-settings-window.ui:155 src/ui/ms-sensor-panel.ui:28
+msgid "Sensors"
+msgstr "Датчики"
+
+#: src/ui/mobile-settings-window.ui:166
+msgid "Experimental features"
+msgstr "Экспериментальные функции"
+
+#: src/ui/mobile-settings-window.ui:190
+msgid "_Keyboard Shortcuts"
+msgstr "_Комбинации клавиш"
+
+#: src/ui/mobile-settings-window.ui:194
+msgid "_About Mobile Settings"
+msgstr "_О приложении"
+
+#: src/ui/ms-applications-panel.ui:11
+msgid "Favorites"
+msgstr "Избранное"
+
+#: src/ui/ms-applications-panel.ui:20
+msgid "Organize Favorites"
+msgstr "Управление избранным"
+
+#: src/ui/ms-applications-panel.ui:21
+msgid "Drag and drop the apps below to rearrange your favorite apps"
+msgstr ""
+"Перетащите приложения, расположенные ниже, чтобы упорядочить избранные "
+"приложения"
+
+#: src/ui/ms-applications-panel.ui:46
+msgid "Reset Favorites"
+msgstr "Сбросить избранное"
+
+#: src/ui/ms-applications-panel.ui:47
+msgid "Set list of favorite apps back to the default"
+msgstr "Вернуть список избранных приложений к значениям по умолчанию"
+
+#: src/ui/ms-applications-panel.ui:62
+msgid "Mobile App Filtering"
+msgstr "Фильтрация мобильных приложений"
+
+#: src/ui/ms-applications-panel.ui:65
+msgid "Set Application Filter Mode"
+msgstr "Установить режим фильтрации приложений"
+
+#: src/ui/ms-applications-panel.ui:66
+msgid "Show only mobile apps in the overview"
+msgstr "Показывать только мобильные приложения в списке приложений"
+
+# Перевод отличается от оригинала, так как описание настройки
+# имеет перенос по словам в отличие от названия. Прошу исправить
+# перевод, если есть более удачный и короткий перевод "scaling
+# down"
+#: src/ui/ms-compositor-panel.ui:11
+msgid "Scaling down of running applications"
+msgstr "Масштабирование запущенных приложений"
+
+# Перевод отличается от оригинала, так как описание настройки имеет перенос по словам в отличие от названия. Прошу исправить перевод, если есть более удачный и короткий перевод "scaling down"
+#: src/ui/ms-compositor-panel.ui:12
+msgid "Only enable this for broken apps that don't fit the screen"
+msgstr ""
+"Уменьшить масштабирование указанных приложений. Включать только для "
+"некорректно отображаемых приложений, которые не помещаются в экран"
+
+# Перевод отличается от оригинала, так как описание настройки
+# имеет перенос по словам в отличие от названия. Прошу исправить
+# перевод, если есть более удачный и короткий перевод "scaling
+# down"
+#: src/ui/ms-compositor-panel.ui:25
+msgid "Scale down all applications"
+msgstr "Масштабирование всех приложений"
+
+#: src/ui/ms-compositor-panel.ui:26
+msgid "Forcibly scale down all applications. Only use this as a last resort."
+msgstr ""
+"Принудительно уменьшить масштабирование всех приложений. Использовать только "
+"в крайнем случае."
+
+#: src/ui/ms-compositor-panel.ui:29
+msgid "Scale down all apps"
+msgstr "Уменьшить масштабирование всех приложений"
+
+#: src/ui/ms-compositor-panel.ui:35 src/ui/ms-convergence-panel.ui:35
+#: src/ui/ms-features-panel.ui:23 src/ui/ms-features-panel.ui:38
+#: src/ui/ms-lockscreen-panel.ui:21 src/ui/ms-osk-panel.ui:20
+#: src/ui/ms-osk-panel.ui:61 src/ui/ms-osk-panel.ui:77
+#: src/ui/ms-scale-to-fit-row.ui:11
+msgid "Enabled"
+msgstr "Включено"
+
+#: src/ui/ms-convergence-panel.ui:15
+msgid "No known docks detected"
+msgstr "Не обнаружены док-станции"
+
+#: src/ui/ms-convergence-panel.ui:29
+msgid "Map built-in touch screen"
+msgstr "Отображать встроенный сенсорный экран"
+
+#: src/ui/ms-features-panel.ui:11
+msgid "Experimental Features"
+msgstr "Экспериментальные функции"
+
+#: src/ui/ms-features-panel.ui:12
+msgid "Features not yet deemed fully stable"
+msgstr "Функции, которые еще не считаются полностью стабильными"
+
+#: src/ui/ms-features-panel.ui:16
+msgid "Emergency Calls"
+msgstr "Экстренные вызовы"
+
+#: src/ui/ms-features-panel.ui:17
+msgid ""
+"Enable emergency calls. Please only enable this if you safely can ensure "
+"that it's working with your provider."
+msgstr ""
+"Включить экстренные вызовы. Пожалуйста, включайте эту функцию только в том "
+"случае, если вы можете быть уверены, что она работает у вашего провайдера."
+
+#: src/ui/ms-features-panel.ui:31
+msgid "Enable suspend via the system menu"
+msgstr "Включить режим ожидания через системное меню"
+
+#: src/ui/ms-feedback-panel.ui:16
+msgid "Feedback profile"
+msgstr "Профиль обратной связи"
+
+#: src/ui/ms-feedback-panel.ui:17
+msgid "The global maximum feedback profile"
+msgstr "Глобальный профиль обратной связи"
+
+#: src/ui/ms-feedback-panel.ui:33
+msgid "Per Application settings"
+msgstr "Настройки для каждого приложения"
+
+#: src/ui/ms-feedback-panel.ui:46
+msgid "Sounds"
+msgstr "Звуки"
+
+#: src/ui/ms-feedback-panel.ui:47
+msgid "The sound to use for certain events"
+msgstr "Звук, используемый для определенных событий"
+
+#: src/ui/ms-feedback-panel.ui:55
+msgid "Phone Calls"
+msgstr "Телефонные вызовы"
+
+#: src/ui/ms-feedback-panel.ui:61
+msgid "SMS"
+msgstr "СМС"
+
+#: src/ui/ms-feedback-panel.ui:67
+msgid "Instant messages"
+msgstr "Мгновенные сообщения"
+
+#: src/ui/ms-feedback-panel.ui:78
+msgid "Screen Wakeup"
+msgstr "Пробуждение телефона"
+
+#: src/ui/ms-feedback-panel.ui:81
+msgid "Notification urgency that lights up the screen"
+msgstr "Срочность уведомления, при которой загорается экран"
+
+#: src/ui/ms-lockscreen-panel.ui:11
+msgid "Unlocking"
+msgstr "Разблокировка"
+
+#: src/ui/ms-lockscreen-panel.ui:14
+msgid "Shuffle keypad"
+msgstr "Тасовать кнопки"
+
+#: src/ui/ms-lockscreen-panel.ui:15
+msgid "Whether to shuffle the numbers on the keypad"
+msgstr "Тасовать кнопки с цифрами на клавиатуре"
+
+#: src/ui/ms-lockscreen-panel.ui:32
+msgid "Widgets"
+msgstr "Виджеты"
+
+#: src/ui/ms-lockscreen-panel.ui:33
+msgid "Additional widgets for the lock screen"
+msgstr "Дополнительные виджеты для экрана блокировки"
+
+#: src/ui/ms-osk-panel.ui:13
+msgid "Enable _On Screen Keyboard"
+msgstr "Включить _экранную клавиатуру"
+
+#: src/ui/ms-osk-panel.ui:14
+msgid "Whether to show the on screen keyboard when needed"
+msgstr "Показывать экранную клавиатуру при необходимости"
+
+#: src/ui/ms-osk-panel.ui:28
+msgid "Unfold long-press"
+msgstr "Раскрытие при длительном нажатии"
+
+#: src/ui/ms-osk-panel.ui:29
+msgid ""
+"How long to press the center of the home bar to unfold the on screen keyboard"
+msgstr ""
+"Длительность нажатия на центральную панель управления, чтобы раскрыть "
+"экранную клавиатуру"
+
+#. 0.5
+#: src/ui/ms-osk-panel.ui:34
+msgid "short"
+msgstr "короткая"
+
+#. 2.0
+#: src/ui/ms-osk-panel.ui:38
+msgid "long"
+msgstr "длинная"
+
+#: src/ui/ms-osk-panel.ui:50
+msgid "Text Completion"
+msgstr "Автозавершение текста"
+
+#: src/ui/ms-osk-panel.ui:53
+msgid "Opportunistic word completion"
+msgstr "Условное завершение слов"
+
+#: src/ui/ms-osk-panel.ui:54
+msgid "Enable word completion when the app indicates it is useful"
+msgstr "Включать завершение слов, когда приложение считает это полезным"
+
+#: src/ui/ms-osk-panel.ui:69
+msgid "Toggle via OSK menu"
+msgstr "Переключать через экранную клавиатуру"
+
+#: src/ui/ms-osk-panel.ui:70
+msgid "Allow to toggle word completion via the keyboard's menu button"
+msgstr ""
+"Разрешить переключение завершения слов с помощью кнопки меню экранной "
+"клавиатуры"
+
+#: src/ui/ms-osk-panel.ui:88
+msgid "Terminal Layout"
+msgstr "Раскладка терминала"
+
+#: src/ui/ms-osk-panel.ui:92
+msgid "Shortcuts"
+msgstr "Комбинации клавиш"
+
+#: src/ui/ms-osk-panel.ui:93
+msgid "The shortcuts available in the shortcuts bar"
+msgstr "Комбинации клавиш, доступные на соответствующей панели"
+
+#: src/ui/ms-plugin-row.ui:33
+msgid "More options…"
+msgstr "Больше опций…"
+
+#: src/ui/ms-plugin-row.ui:46
+msgid "Move Up"
+msgstr "Переместить вверх"
+
+#: src/ui/ms-plugin-row.ui:50
+msgid "Move Down"
+msgstr "Переместить вниз"
+
+#: src/ui/ms-sensor-panel.ui:16
+msgid "No Sensors found"
+msgstr "Датчики не найдены"
+
+#: src/ui/ms-sensor-panel.ui:17
+msgid ""
+"Either there are no sensors installed on your device or they are disabled by "
+"a killswitch."
+msgstr ""
+"Датчики не установлены на вашем устройстве или они отключены через "
+"аппаратные переключатели."
+
+#: src/ui/ms-sensor-panel.ui:32
+msgid "Sensor Readings"
+msgstr "Чтение датчиков"
+
+#: src/ui/ms-sensor-panel.ui:40
+msgid "Proximity"
+msgstr "Приближение"
+
+#: src/ui/ms-sensor-panel.ui:49
+msgid "Light"
+msgstr "Освещение"
+
+#: src/ui/ms-sensor-panel.ui:58
+msgid "Orientation"
+msgstr "Ориентация"
+
+#: src/ui/ms-sensor-panel.ui:69
+msgid "High Contrast"
+msgstr "Высокая контрастность"
+
+#: src/ui/ms-sensor-panel.ui:72
+msgid "Automatic High Contrast"
+msgstr "Автоматическая высокая контрастность"
+
+#: src/ui/ms-sensor-panel.ui:73
+msgid "Controlled by the Ambient Light Sensor"
+msgstr "Управляется датчиком освещения"
+
+#: src/ui/ms-sensor-panel.ui:84
+msgid "Light intensity threshold"
+msgstr "Порог интенсивности освещения"
+
+#: src/ui/ms-sensor-panel.ui:85
+msgid "Theme will switch to high contrast above the threshold"
+msgstr ""
+"Тема поменяется на тему с высокой контрастностью, если значение ниже порога"
+
+#: src/ui/ms-sound-row.ui:54
+msgid "Sound files (ogg)"
+msgstr "Аудиофайлы (ogg)"
