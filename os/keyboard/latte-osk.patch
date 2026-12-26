@@ -1290,7 +1290,7 @@ index 211a19f..34db6c6 100644
  
  
 diff --git a/src/pos-osk-widget.c b/src/pos-osk-widget.c
-index 29461bb..baec125 100644
+index 29461bb..c39dd17 100644
 --- a/src/pos-osk-widget.c
 +++ b/src/pos-osk-widget.c
 @@ -22,8 +22,8 @@
@@ -1304,7 +1304,7 @@ index 29461bb..baec125 100644
  
  /* Default us layout */
  #define LAYOUT_COLS 10
-@@ -31,9 +31,15 @@
+@@ -31,9 +31,19 @@
  
  #define MINIMUM_WIDTH 360
  
@@ -1317,11 +1317,15 @@ index 29461bb..baec125 100644
 +/* How far (in key sizes) a finger may leave the key it pressed / has to slide down for the alternative */
 +#define KEY_SLOP 0.4
 +#define KEY_FLICK 0.35
++/* What GTK waits for a long press before the factor, in ms */
++#define LONG_PRESS_TIME 500
++
++#define LATTE_SCHEMA_ID "cc.latte.osk"
 +
  enum {
    OSK_KEY_DOWN,
    OSK_KEY_UP,
-@@ -106,6 +112,7 @@ typedef struct {
+@@ -106,6 +116,7 @@ typedef struct {
    guint                     n_cols;
    guint                     n_rows;
    double                    width;
@@ -1329,7 +1333,19 @@ index 29461bb..baec125 100644
  } PosOskWidgetLayout;
  
  /**
-@@ -142,6 +149,16 @@ struct _PosOskWidget {
+@@ -120,6 +131,11 @@ typedef struct {
+ struct _PosOskWidget {
+   GtkDrawingArea       parent;
+ 
++  GSettings           *latte_settings;
++  int                  key_size;
++  int                  hold_delay;
++  gboolean             flick_enabled;
++
+   PhoshOskFeatures     features;
+   int                  width, height;
+   PosOskWidgetLayout   layout;
+@@ -142,6 +158,16 @@ struct _PosOskWidget {
    GtkWidget           *char_popup;
    guint                repeat_id;
  
@@ -1346,7 +1362,7 @@ index 29461bb..baec125 100644
    /* Cursor movement */
    GtkGesture          *cursor_drag;
    double               last_x, last_y;
-@@ -442,10 +459,17 @@ parse_row (PosOskWidget *self, PosOskWidgetRow *row, JsonArray *arow, PosOskWidg
+@@ -442,10 +468,17 @@ parse_row (PosOskWidget *self, PosOskWidgetRow *row, JsonArray *arow, PosOskWidg
      }
  
      row->width += pos_osk_key_get_width (key);
@@ -1365,7 +1381,7 @@ index 29461bb..baec125 100644
    add_common_keys_pre (self, row, l, r);
    add_common_keys_post (row, l, r);
  }
-@@ -507,7 +531,7 @@ parse_rows (PosOskWidget *self, PosOskWidgetKeyboardLayer *layer, JsonArray *row
+@@ -507,7 +540,7 @@ parse_rows (PosOskWidget *self, PosOskWidgetKeyboardLayer *layer, JsonArray *row
    for (int r = 0; r < num_rows; r++) {
      PosOskWidgetRow *row = pos_osk_widget_get_layer_row (self, l, r);
  
@@ -1374,7 +1390,7 @@ index 29461bb..baec125 100644
    }
  
    return ret;
-@@ -613,6 +637,8 @@ parse_layout (PosOskWidget *self, const char *json, gsize size)
+@@ -613,6 +646,8 @@ parse_layout (PosOskWidget *self, const char *json, gsize size)
    if (locale != NULL)
      self->layout.locale = g_strdup (locale);
  
@@ -1383,7 +1399,7 @@ index 29461bb..baec125 100644
    levels = json_object_get_array_member (keyboard, "levels");
    if (levels == NULL) {
      g_critical ("Failed to parse layout, malformed levels");
-@@ -713,10 +739,18 @@ switch_layer (PosOskWidget *self, PosOskKey *key)
+@@ -713,10 +748,18 @@ switch_layer (PosOskWidget *self, PosOskKey *key)
        switch (layer) {
        case POS_OSK_WIDGET_LAYER_CAPS:
        case POS_OSK_WIDGET_LAYER_SYMBOLS:
@@ -1404,7 +1420,7 @@ index 29461bb..baec125 100644
          break;
        case POS_OSK_WIDGET_LAYER_NORMAL:
        case POS_OSK_WIDGET_LAYER_SYMBOLS2:
-@@ -726,7 +760,7 @@ switch_layer (PosOskWidget *self, PosOskKey *key)
+@@ -726,7 +769,7 @@ switch_layer (PosOskWidget *self, PosOskKey *key)
        }
      }
      /* Reset caps layer on every (non toggle) key press */
@@ -1413,7 +1429,7 @@ index 29461bb..baec125 100644
      new_layer = POS_OSK_WIDGET_LAYER_NORMAL;
    }
  
-@@ -745,7 +779,8 @@ pos_osk_widget_locate_key (PosOskWidget *self, double x, double y)
+@@ -745,7 +788,8 @@ pos_osk_widget_locate_key (PosOskWidget *self, double x, double y)
  
    pos_x = x - layer->offset_x;
  
@@ -1423,7 +1439,7 @@ index 29461bb..baec125 100644
    g_return_val_if_fail (row_num < self->layout.n_rows, NULL);
  
    row = pos_osk_widget_get_row (self, row_num);
-@@ -809,24 +844,19 @@ pos_osk_widget_key_press_action (PosOskWidget *self, PosOskKey *key)
+@@ -809,28 +853,23 @@ pos_osk_widget_key_press_action (PosOskWidget *self, PosOskKey *key)
  
  
  static gboolean
@@ -1453,7 +1469,12 @@ index 29461bb..baec125 100644
    pos_osk_widget_key_press_action (self, key);
  
    if (pos_osk_key_get_use (key) == POS_OSK_KEY_USE_DELETE) {
-@@ -838,6 +868,19 @@ pos_osk_widget_button_press_event (GtkWidget *widget, GdkEventButton *event)
+-    self->repeat_id = g_timeout_add (KEY_REPEAT_DELAY, on_repeat_timeout, self);
++    self->repeat_id = g_timeout_add (self->hold_delay, on_repeat_timeout, self);
+     g_source_set_name_by_id (self->repeat_id, "[pos-key-repeat-timeout]");
+   }
+ 
+@@ -838,6 +877,19 @@ pos_osk_widget_button_press_event (GtkWidget *widget, GdkEventButton *event)
  }
  
  
@@ -1473,7 +1494,7 @@ index 29461bb..baec125 100644
  static void
  get_popup_pos (PosOskKey *key, GdkRectangle *out)
  {
-@@ -867,11 +910,39 @@ pos_osk_widget_show_menu (PosOskWidget *self, PosOskKey *key)
+@@ -867,11 +919,39 @@ pos_osk_widget_show_menu (PosOskWidget *self, PosOskKey *key)
  static void
  pos_osk_widget_key_release_action (PosOskWidget *self, PosOskKey *key)
  {
@@ -1513,7 +1534,7 @@ index 29461bb..baec125 100644
    case POS_OSK_KEY_USE_DELETE:
    case POS_OSK_KEY_USE_KEY:
      pos_osk_widget_set_key_pressed (self, self->current, FALSE);
-@@ -890,34 +961,35 @@ pos_osk_widget_key_release_action (PosOskWidget *self, PosOskKey *key)
+@@ -890,34 +970,35 @@ pos_osk_widget_key_release_action (PosOskWidget *self, PosOskKey *key)
  
  
  static gboolean
@@ -1563,7 +1584,7 @@ index 29461bb..baec125 100644
  static void
  pos_osk_widget_cancel_press (PosOskWidget *self)
  {
-@@ -925,6 +997,7 @@ pos_osk_widget_cancel_press (PosOskWidget *self)
+@@ -925,6 +1006,7 @@ pos_osk_widget_cancel_press (PosOskWidget *self)
      return;
  
    key_repeat_cancel (self);
@@ -1571,7 +1592,7 @@ index 29461bb..baec125 100644
  
    pos_osk_widget_set_key_pressed (self, self->current, FALSE);
    g_signal_emit (self, signals[OSK_KEY_CANCELLED], 0, pos_osk_key_get_symbol (self->current));
-@@ -933,15 +1006,29 @@ pos_osk_widget_cancel_press (PosOskWidget *self)
+@@ -933,15 +1015,29 @@ pos_osk_widget_cancel_press (PosOskWidget *self)
  
  
  static gboolean
@@ -1589,7 +1610,7 @@ index 29461bb..baec125 100644
  
 -  key = pos_osk_widget_locate_key (self, event->x, event->y);
 +  if (self->current && self->layout.tablet) {
-+    gboolean flick = pos_osk_key_get_symbols (self->current) &&
++    gboolean flick = self->flick_enabled && pos_osk_key_get_symbols (self->current) &&
 +      dy > KEY_FLICK * layer->key_height && dy > ABS (dx);
 +
 +    if (flick != self->flick) {
@@ -1605,7 +1626,7 @@ index 29461bb..baec125 100644
    if (self->current && key != self->current) {
      gboolean accept = !!(self->features & PHOSH_OSK_FEATURE_KEY_DRAG);
  
-@@ -961,6 +1048,53 @@ pos_osk_widget_motion_notify_event (GtkWidget *widget, GdkEventMotion *event)
+@@ -961,6 +1057,53 @@ pos_osk_widget_motion_notify_event (GtkWidget *widget, GdkEventMotion *event)
  }
  
  
@@ -1659,7 +1680,7 @@ index 29461bb..baec125 100644
  static void
  on_symbol_selected (PosOskWidget *self, const char *symbol)
  {
-@@ -998,10 +1132,25 @@ on_long_pressed (GtkGestureLongPress *gesture, double x, double y, gpointer user
+@@ -998,10 +1141,25 @@ on_long_pressed (GtkGestureLongPress *gesture, double x, double y, gpointer user
      return;
    }
  
@@ -1685,7 +1706,7 @@ index 29461bb..baec125 100644
    pos_osk_widget_cancel_press (self);
    g_clear_pointer (&self->char_popup, phosh_cp_widget_destroy);
    self->char_popup = GTK_WIDGET (pos_char_popup_new (GTK_WIDGET (self), symbols));
-@@ -1095,8 +1244,8 @@ render_hint (cairo_t *cr, GtkStyleContext *context, const char *hint, const GdkR
+@@ -1095,8 +1253,8 @@ render_hint (cairo_t *cr, GtkStyleContext *context, const char *hint, const GdkR
    int x, y, size;
    GtkBorder margin, border;
    /* TODO: this should come from css */
@@ -1696,7 +1717,7 @@ index 29461bb..baec125 100644
  
    gtk_style_context_set_state (context, state);
    cairo_save (cr);
-@@ -1187,6 +1336,9 @@ draw_key (PosOskWidget *self, PosOskKey *key, cairo_t *cr, double col, double ro
+@@ -1187,6 +1345,9 @@ draw_key (PosOskWidget *self, PosOskKey *key, cairo_t *cr, double col, double ro
    if (pressed)
      gtk_style_context_add_class (self->key_context, "pressed");
  
@@ -1706,7 +1727,7 @@ index 29461bb..baec125 100644
    cairo_save (cr);
  
    box = pos_osk_key_get_box (key);
-@@ -1205,8 +1357,12 @@ draw_key (PosOskWidget *self, PosOskKey *key, cairo_t *cr, double col, double ro
+@@ -1205,8 +1366,12 @@ draw_key (PosOskWidget *self, PosOskKey *key, cairo_t *cr, double col, double ro
      } else {
        GStrv symbols = pos_osk_key_get_symbols (key);
  
@@ -1721,7 +1742,7 @@ index 29461bb..baec125 100644
          render_hint (cr, self->key_context, symbols[0], box);
      }
    }
-@@ -1218,6 +1374,9 @@ draw_key (PosOskWidget *self, PosOskKey *key, cairo_t *cr, double col, double ro
+@@ -1218,6 +1383,9 @@ draw_key (PosOskWidget *self, PosOskKey *key, cairo_t *cr, double col, double ro
  
    if (pressed)
      gtk_style_context_remove_class (self->key_context, "pressed");
@@ -1731,7 +1752,33 @@ index 29461bb..baec125 100644
  }
  
  
-@@ -1339,6 +1498,7 @@ pos_osk_widget_class_init (PosOskWidgetClass *klass)
+@@ -1232,7 +1400,7 @@ pos_osk_widget_size_allocate (GtkWidget *widget, GdkRectangle *allocation)
+   for (int l = 0; l <= POS_OSK_WIDGET_LAST_LAYER; l++) {
+     PosOskWidgetKeyboardLayer *layer = pos_osk_widget_get_keyboard_layer (self, l);
+     layer->key_width = self->width / layer->width;
+-    layer->key_height = KEY_HEIGHT;
++    layer->key_height = self->key_size;
+     layer->offset_x = 0.5 * (self->width - (layer->width * layer->key_width));
+ 
+     /* Precalc all key positions */
+@@ -1304,6 +1472,7 @@ pos_osk_widget_finalize (GObject *object)
+   g_clear_pointer (&self->region, g_free);
+   g_clear_pointer (&self->layout_id, g_free);
+   g_ptr_array_free (self->symbols, TRUE);
++  g_clear_object (&self->latte_settings);
+ 
+   G_OBJECT_CLASS (pos_osk_widget_parent_class)->finalize (object);
+ }
+@@ -1314,7 +1483,7 @@ pos_osk_widget_get_preferred_height (GtkWidget       *widget,
+                                      gint            *minimum_height,
+                                      gint            *natural_height)
+ {
+-  *minimum_height = *natural_height = KEY_HEIGHT * LAYOUT_ROWS;
++  *minimum_height = *natural_height = POS_OSK_WIDGET (widget)->key_size * LAYOUT_ROWS;
+ 
+ }
+ 
+@@ -1339,6 +1508,7 @@ pos_osk_widget_class_init (PosOskWidgetClass *klass)
  
    widget_class->draw = pos_osk_widget_draw;
    widget_class->size_allocate = pos_osk_widget_size_allocate;
@@ -1739,7 +1786,49 @@ index 29461bb..baec125 100644
    widget_class->button_press_event = pos_osk_widget_button_press_event;
    widget_class->button_release_event = pos_osk_widget_button_release_event;
    widget_class->motion_notify_event = pos_osk_widget_motion_notify_event;
-@@ -1499,6 +1659,7 @@ pos_osk_widget_init (PosOskWidget *self)
+@@ -1484,6 +1654,41 @@ key_type (void)
+ }
+ 
+ 
++static void
++on_latte_settings_changed (PosOskWidget *self)
++{
++  self->key_size = g_settings_get_int (self->latte_settings, "key-height");
++  self->hold_delay = g_settings_get_int (self->latte_settings, "hold-delay");
++  self->flick_enabled = g_settings_get_boolean (self->latte_settings, "flick");
++  g_object_set (self->long_press, "delay-factor",
++                CLAMP (self->hold_delay / (double) LONG_PRESS_TIME, 0.5, 2.0), NULL);
++  gtk_widget_queue_resize (GTK_WIDGET (self));
++}
++
++
++/* The keyboard also works where the schema is not installed */
++static void
++latte_settings_init (PosOskWidget *self)
++{
++  GSettingsSchemaSource *source = g_settings_schema_source_get_default ();
++  g_autoptr (GSettingsSchema) schema = NULL;
++
++  self->key_size = KEY_HEIGHT;
++  self->hold_delay = KEY_REPEAT_DELAY;
++  self->flick_enabled = TRUE;
++
++  if (source)
++    schema = g_settings_schema_source_lookup (source, LATTE_SCHEMA_ID, TRUE);
++  if (!schema)
++    return;
++
++  self->latte_settings = g_settings_new (LATTE_SCHEMA_ID);
++  g_signal_connect_object (self->latte_settings, "changed",
++                           G_CALLBACK (on_latte_settings_changed), self, G_CONNECT_SWAPPED);
++  on_latte_settings_changed (self);
++}
++
++
+ static void
+ pos_osk_widget_init (PosOskWidget *self)
+ {
+@@ -1499,6 +1704,7 @@ pos_osk_widget_init (PosOskWidget *self)
  
    gtk_widget_add_events (GTK_WIDGET (self), GDK_BUTTON_PRESS_MASK |
                           GDK_BUTTON_RELEASE_MASK |
@@ -1747,7 +1836,7 @@ index 29461bb..baec125 100644
                           GDK_POINTER_MOTION_MASK);
  
    context = gtk_widget_get_style_context (GTK_WIDGET (self));
-@@ -1521,7 +1682,7 @@ pos_osk_widget_init (PosOskWidget *self)
+@@ -1521,7 +1727,7 @@ pos_osk_widget_init (PosOskWidget *self)
    self->long_press = g_object_new (GTK_TYPE_GESTURE_LONG_PRESS,
                                     "widget", self,
                                     "propagation-phase", GTK_PHASE_CAPTURE,
@@ -1756,7 +1845,16 @@ index 29461bb..baec125 100644
                                     NULL);
    g_signal_connect (self->long_press, "pressed", G_CALLBACK (on_long_pressed), self);
  
-@@ -1569,6 +1730,8 @@ pos_osk_widget_set_layer (PosOskWidget *self, PosOskWidgetLayer layer)
+@@ -1539,6 +1745,8 @@ pos_osk_widget_init (PosOskWidget *self)
+                     "swapped-signal::cancel",
+                     G_CALLBACK (on_drag_cancel), self,
+                     NULL);
++
++  latte_settings_init (self);
+ }
+ 
+ 
+@@ -1569,6 +1777,8 @@ pos_osk_widget_set_layer (PosOskWidget *self, PosOskWidgetLayer layer)
      return;
  
    self->layer = layer;

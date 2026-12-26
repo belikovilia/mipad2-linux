@@ -1,0 +1,97 @@
+#!/usr/bin/python3 -I
+"""Settings of the on-screen keyboard. They act at once: tap the field and try."""
+import sys
+
+import gi
+
+gi.require_version("Adw", "1")
+gi.require_version("Gtk", "4.0")
+from gi.repository import Adw, Gio, GLib, Gtk
+
+HEIGHTS = (("Низкие", 54), ("Обычные", 66), ("Высокие", 78))
+DELAYS = (("Быстро", 300), ("Обычно", 400), ("Медленно", 600))
+LANGUAGES = (("Русская", "ru"), ("Английская", "us"))
+
+
+def nearest(options, value):
+    return min(range(len(options)), key=lambda n: abs(options[n][1] - value))
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="cc.latte.Keyboard")
+
+    def choice(self, title, subtitle, options, key):
+        row = Adw.ComboRow(title=title, subtitle=subtitle, model=Gtk.StringList.new([name for name, _ in options]))
+        row.set_selected(nearest(options, self.keys.get_int(key)))
+        row.connect("notify::selected", lambda r, _p: self.keys.set_int(key, options[r.get_selected()][1]))
+        return row
+
+    def switch(self, title, subtitle, settings, key):
+        row = Adw.SwitchRow(title=title, subtitle=subtitle)
+        settings.bind(key, row, "active", Gio.SettingsBindFlags.DEFAULT)
+        return row
+
+    def sources(self):
+        return [tuple(one) for one in self.input.get_value("sources").unpack()]
+
+    def language(self, title, code):
+        row = Adw.SwitchRow(title=title, active=("xkb", code) in self.sources())
+
+        def changed(*_):
+            now, this = self.sources(), ("xkb", code)
+            if row.get_active() == (this in now):
+                return
+            new = now + [this] if row.get_active() else [one for one in now if one != this]
+            if not new:  # at least one has to stay
+                row.set_active(True)
+                self.toasts.add_toast(Adw.Toast(title="Нужна хотя бы одна раскладка"))
+                return
+            self.input.set_value("sources", self.variant(new))
+
+        row.connect("notify::active", changed)
+        return row
+
+    @staticmethod
+    def variant(sources):
+        return GLib.Variant("a(ss)", sources)
+
+    def others(self):
+        """The rest of the layouts is a page of the system settings."""
+        row = Adw.ActionRow(title="Другие языки", activatable=True)
+        row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        row.connect("activated", lambda _r: Gio.Subprocess.new(
+            ["gnome-control-center", "keyboard"], Gio.SubprocessFlags.NONE))
+        return row
+
+    def do_activate(self):
+        if self.get_active_window():
+            self.get_active_window().present()
+            return
+        self.keys = Gio.Settings.new("cc.latte.osk")
+        self.input = Gio.Settings.new("org.gnome.desktop.input-sources")
+        shown = Gio.Settings.new("org.gnome.desktop.a11y.applications")
+        page = Adw.PreferencesPage()
+        for title, rows in (
+                ("", (self.switch("Экранная клавиатура", "Появляется при касании поля ввода",
+                                  shown, "screen-keyboard-enabled"),)),
+                ("", (Adw.EntryRow(title="Попробуйте здесь"),)),  # up here the keyboard does not cover it
+                ("Клавиши", (
+                    self.choice("Высота", None, HEIGHTS, "key-height"),
+                    self.choice("Удержание", "Когда открываются другие буквы и повторяется «Стереть»",
+                                DELAYS, "hold-delay"),
+                    self.switch("Знаки сдвигом вниз", "Цифра или знак из угла клавиши", self.keys, "flick"))),
+                ("Раскладки", (*(self.language(*one) for one in LANGUAGES), self.others()))):
+            group = Adw.PreferencesGroup(title=title)
+            for row in rows:
+                group.add(row)
+            page.add(group)
+        self.toasts = Adw.ToastOverlay(child=page)
+        view = Adw.ToolbarView(content=self.toasts)
+        view.add_top_bar(Adw.HeaderBar())
+        window = Adw.ApplicationWindow(application=self, title="Клавиатура", content=view,
+                                       default_width=640, default_height=700)
+        window.present()
+
+
+sys.exit(App().run(sys.argv))

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="cc.latte.osk" path="/cc/latte/osk/">
+    <key name="key-height" type="i">
+      <range min="44" max="90"/>
+      <default>66</default>
+      <summary>Height of a key in pixels</summary>
+    </key>
+    <key name="hold-delay" type="i">
+      <range min="250" max="900"/>
+      <default>400</default>
+      <summary>How long to hold a key for its other letters, in milliseconds</summary>
+    </key>
+    <key name="flick" type="b">
+      <default>true</default>
+      <summary>Slide a key down for the sign in its corner</summary>
+    </key>
+  </schema>
+</schemalist>

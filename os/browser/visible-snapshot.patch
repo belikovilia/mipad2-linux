@@ -1,0 +1,14 @@
+Description: Take the thumbnail from the visible part of a page
+ The whole document was drawn for a thumbnail a few hundred pixels high.
+ On a long page and a dense screen that took over 700 MB.
+--- a/lib/ephy-snapshot-service.c
++++ b/lib/ephy-snapshot-service.c
+@@ -446,7 +446,7 @@
+   }
+ 
+   webkit_web_view_get_snapshot (data->web_view,
+-                                WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT,
++                                WEBKIT_SNAPSHOT_REGION_VISIBLE,
+                                 WEBKIT_SNAPSHOT_OPTIONS_NONE,
+                                 g_task_get_cancellable (task),
+                                 (GAsyncReadyCallback)on_snapshot_ready,

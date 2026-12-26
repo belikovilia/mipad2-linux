@@ -12,6 +12,9 @@
 - Кнопка справа внизу прячет клавиатуру. Вернуть её: долгое нажатие на полоску внизу экрана или касание другого поля.
 - Долгое нажатие на пробел двигает курсор, как и раньше.
 
+## Настройки
+Приложение «Клавиатура»: высота клавиш, время удержания, знаки сдвигом вниз, раскладки, выключение. Всё, кроме раскладок и выключателя, хранится в схеме `cc.latte.osk` и действует сразу.
+
 ## Сборка
 ```bash
 sudo apt build-dep phosh-osk-stub     # нужны источники deb-src
@@ -25,6 +28,9 @@ sudo install -s -m755 build/src/phosh-osk-stub /usr/local/bin/latte-osk
 ## Установка
 Прежняя клавиатура остаётся в системе. Выбор действует со следующего запуска Phosh.
 ```bash
+sudo install -m755 os/keyboard/latte-keyboard-settings /usr/local/bin/
+sudo install -m644 os/keyboard/cc.latte.Keyboard.desktop /usr/local/share/applications/
+sudo install -m644 os/keyboard/cc.latte.osk.gschema.xml /usr/share/glib-2.0/schemas/ && sudo glib-compile-schemas /usr/share/glib-2.0/schemas
 sudo install -Dm644 os/keyboard/sm.puri.Phosh.LatteOsk.desktop /usr/local/share/latte-osk/sm.puri.Phosh.LatteOsk.desktop
 sudo update-alternatives --install /usr/share/applications/sm.puri.OSK0.desktop Phosh-OSK /usr/local/share/latte-osk/sm.puri.Phosh.LatteOsk.desktop 40
 ```

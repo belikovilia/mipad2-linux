@@ -1,0 +1,75 @@
+#!/usr/bin/python3 -I
+"""Take a screenshot, or finish the one that latte-screen has taken: file it and tell the user."""
+import os
+import shutil
+import sys
+import time
+
+sys.path.insert(0, "/usr/local/lib/latte")
+import gi
+
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf, Gio, GLib
+
+import latte_shots as shots
+
+
+def notify(bus, title, body, path=None):
+    hints = {"desktop-entry": GLib.Variant("s", "cc.latte.Shots")}
+    if path:
+        small = GdkPixbuf.Pixbuf.new_from_file_at_size(path, 256, 256)
+        hints["image-data"] = GLib.Variant("(iiibiiay)", (
+            small.get_width(), small.get_height(), small.get_rowstride(), small.get_has_alpha(),
+            small.get_bits_per_sample(), small.get_n_channels(), small.get_pixels()))
+    number = bus.call_sync(*shots.NOTIFY, "Notify", GLib.Variant("(susssasa{sv}i)", (
+        "Скриншоты", 0, "org.gnome.Screenshot-symbolic", title, body,
+        ["default", "Открыть"] if path else [], hints, -1)), None, 0, 5000, None).unpack()[0]
+    if path:
+        with open(shots.SHOWN, "a") as f:
+            f.write(f"{number} {path}\n")
+
+
+def save(settings, taken):
+    place = shots.folder(settings)
+    os.makedirs(place, exist_ok=True)
+    kind = settings.get_string("format")
+    name = os.path.join(place, time.strftime("Снимок экрана %Y-%m-%d %H-%M-%S"))
+    path, n = f"{name}.{kind}", 1
+    while os.path.exists(path):
+        path, n = f"{name} ({n}).{kind}", n + 1
+    if kind == "jpg":
+        picture = GdkPixbuf.Pixbuf.new_from_file(taken)
+        picture.savev(path, "jpeg", ["quality"], ["92"])
+        os.remove(taken)
+    else:
+        shutil.move(taken, path)
+    os.chmod(path, 0o600)
+    return path
+
+
+def finish(bus, settings, taken):
+    try:
+        if not taken:
+            raise OSError("оболочка не сделала снимок")
+        path = save(settings, taken)
+    except (OSError, GLib.Error) as error:
+        notify(bus, "Скриншот не сохранён", getattr(error, "strerror", None) or str(error))
+        return 1
+    if settings.get_boolean("notify"):
+        notify(bus, "Скриншот сохранён", "Нажмите, чтобы открыть", path)
+    print(path)
+    return 0
+
+
+def main():
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    settings = Gio.Settings.new("cc.latte.shots")
+    if len(sys.argv) > 1:
+        return finish(bus, settings, sys.argv[1])
+    loop, result = GLib.MainLoop(), []
+    shots.capture(bus, settings, lambda path: (result.append(path), loop.quit()))
+    loop.run()
+    return finish(bus, settings, result[0])
+
+
+sys.exit(main())

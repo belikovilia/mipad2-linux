@@ -1,0 +1,68 @@
+#!/usr/bin/python3 -I
+"""What the browser tells web sites about this device."""
+import sys
+
+import gi
+
+gi.require_version("Adw", "1")
+gi.require_version("Gtk", "4.0")
+from gi.repository import Adw, Gio, Gtk
+
+SAFARI = "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{} Safari/605.1.15"
+CHROME = "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 {}Safari/537.36"
+PHONE = "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"
+KNOWN = (
+    ("Компьютер с Linux", "Как есть на самом деле", "Mozilla/5.0 (X11; Linux x86_64) " + SAFARI.format("60.5")),
+    ("Компьютер Mac", "Safari", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " + SAFARI.format("26.0")),
+    ("Компьютер с Windows", "Chrome", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " + CHROME.format("")),
+    ("iPad", "Мобильные версии сайтов", "Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) " + PHONE),
+    ("iPhone", "Мобильные версии сайтов", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) " + PHONE),
+    ("Телефон Android", "Мобильные версии сайтов", "Mozilla/5.0 (Linux; Android 10; K) " + CHROME.format("Mobile ")),
+)
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="cc.latte.WebIdentity")
+
+    def do_activate(self):
+        if self.get_active_window():
+            self.get_active_window().present()
+            return
+        self.web = Gio.Settings.new_with_path("org.gnome.Epiphany.web", "/org/gnome/epiphany/web/")
+        self.own = Adw.EntryRow(title="Своя строка", show_apply_button=True)
+        self.own.connect("apply", lambda row: self.web.set_string("user-agent", row.get_text().strip() or KNOWN[0][2]))
+
+        page = Adw.PreferencesPage()
+        group = Adw.PreferencesGroup(title="Каким сайты видят это устройство",
+                                     description="Чтобы выбор подействовал, закройте веб-браузер и откройте снова.")
+        self.marks, first = [], None
+        for title, subtitle, text in KNOWN:
+            mark = Gtk.CheckButton(group=first, valign=Gtk.Align.CENTER)
+            first = first or mark
+            mark.connect("toggled", lambda m, t: m.get_active() and self.web.set_string("user-agent", t), text)
+            row = Adw.ActionRow(title=title, subtitle=subtitle, activatable_widget=mark)
+            row.add_prefix(mark)
+            group.add(row)
+            self.marks.append((mark, text))
+        self.other = Gtk.CheckButton(group=first)  # nothing of the list is chosen
+        page.add(group)
+        group = Adw.PreferencesGroup(title="Точный текст",
+                                     description="Если сайт сломался или не пускает, верните «Компьютер с Linux».")
+        group.add(self.own)
+        page.add(group)
+        self.web.connect("changed::user-agent", self.show)
+        self.show()
+
+        view = Adw.ToolbarView(content=page)
+        view.add_top_bar(Adw.HeaderBar())
+        Adw.ApplicationWindow(application=self, title="Вид в интернете", content=view,
+                              default_width=640, default_height=700).present()
+
+    def show(self, *_):
+        now = self.web.get_string("user-agent")
+        self.own.set_text(now)
+        next((mark for mark, text in self.marks if text == now), self.other).set_active(True)
+
+
+sys.exit(App().run(sys.argv))

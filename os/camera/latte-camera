@@ -20,6 +20,7 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gst, Gtk
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), "/usr/local/lib/latte"]
 import latte_camera
+from latte_viewer import Buttons, Viewer, rounded, to_surface
 
 FRONT, BACK = "ov5693", "t4ka3"
 CSS = """
@@ -63,6 +64,7 @@ ENOUGH = 300 << 20  # bytes that must stay free while recording
 # portrait one ("normal"), the sensors lie the long way, and the front one looks the other way.
 TURN = {BACK: {"right-up": 0, "normal": 90, "left-up": 180, "bottom-up": 270},
         FRONT: {"right-up": 0, "normal": 270, "left-up": 180, "bottom-up": 90}}
+SCREEN = {0: "normal", 1: "left-up", 2: "bottom-up", 3: "right-up"}  # wl_output transforms
 
 
 def folder(video):
@@ -94,14 +96,6 @@ def launch(path, app):
         info.launch_uris([uri], None)
     else:
         Gio.AppInfo.launch_default_for_uri(uri, None)
-
-
-def rounded(context, x, y, width, height, radius):
-    context.new_sub_path()
-    for n, (cx, cy) in enumerate(((x + width - radius, y + radius), (x + width - radius, y + height - radius),
-                                  (x + radius, y + height - radius), (x + radius, y + radius))):
-        context.arc(cx, cy, radius, (n - 1) * math.pi / 2, n * math.pi / 2)
-    context.close_path()
 
 
 def draw_flip(context, _app):
@@ -189,306 +183,6 @@ def draw_last(context, app):
     context.stroke()
 
 
-def draw_back(context, _app):
-    context.set_line_width(2.6)
-    context.move_to(4, -9)
-    context.line_to(-5, 0)
-    context.line_to(4, 9)
-    context.stroke()
-
-
-def draw_bin(context, _app):
-    context.set_line_width(2)
-    context.move_to(-10, -7)
-    context.line_to(10, -7)
-    context.move_to(-3.5, -10)
-    context.line_to(3.5, -10)
-    context.move_to(-7.5, -7)
-    context.line_to(-6, 10)
-    context.line_to(6, 10)
-    context.line_to(7.5, -7)
-    for x in (-2.5, 2.5):
-        context.move_to(x, -2)
-        context.line_to(x, 6)
-    context.stroke()
-
-
-class Viewer(Gtk.Overlay):
-    """The photos and videos over the camera: opens at once, swipe for the others, tap plays a video.
-    Loupe takes seconds here, and its sandbox runs out of memory."""
-
-    def __init__(self, app):
-        super().__init__(no_show_all=True)
-        self.app = app
-        self.files, self.at, self.pictures = [], 0, {}
-        self.shift, self.grab, self.playing = 0, None, False
-        self.player = self.film = self.quick = None
-        self.waiting = False
-        self.area = Gtk.DrawingArea()
-        self.area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK
-                             | Gdk.EventMask.BUTTON_MOTION_MASK)
-        self.area.connect("draw", self.draw)
-        self.area.connect("button-press-event", self.pressed)
-        self.area.connect("motion-notify-event", self.dragged)
-        self.area.connect("button-release-event", self.released)
-        self.area.connect("size-allocate", self.resized)
-        self.size = None
-        self.add(self.area)
-        back = app.button(draw_back, "round", "Назад к камере", lambda _b: app.close_viewer())
-        remove = app.button(draw_bin, "round", "Удалить", lambda _b: self.remove_file())
-        for button, side in ((back, Gtk.Align.START), (remove, Gtk.Align.END)):
-            box = Gtk.Box(halign=side, valign=Gtk.Align.START)
-            box.get_style_context().add_class("bar")
-            box.add(button)
-            box.show_all()
-            self.add_overlay(box)
-        self.area.show()
-
-    def open(self, quick):
-        """`quick` is a small copy of the latest one, shown until the file is read."""
-        found = [path for video, end in ((False, "*.jpg"), (True, "*.mp4"))
-                 for path in glob.glob(os.path.join(folder(video)[0], end))]
-        self.files = sorted(found, key=os.path.getmtime)
-        if not self.files:
-            return False
-        self.at, self.shift, self.quick, self.waiting = len(self.files) - 1, 0, quick, False
-        self.show()
-        self.turn_to(self.at)
-        return True
-
-    def wait(self, quick):
-        """The latest one is still being written: its small copy meanwhile."""
-        self.stop_film()
-        self.pictures.clear()
-        self.files, self.at, self.shift, self.quick, self.waiting = [], 0, 0, quick, True
-        self.show()
-        self.area.queue_draw()
-
-    def close(self):
-        self.waiting = False
-        self.stop_film()
-        self.pictures.clear()
-        self.quick = None
-        self.hide()
-
-    def resized(self, _area, space):
-        if self.size != (space.width, space.height):
-            self.size = space.width, space.height
-            self.pictures.clear()
-            if self.get_visible() and self.files:
-                GLib.idle_add(self.load_around)
-
-    def turn_to(self, at):
-        self.at = at
-        self.stop_film()
-        if self.files[at].endswith(".mp4"):
-            self.start_film(self.files[at])
-        self.load_around()
-        self.area.queue_draw()
-
-    def load_around(self):
-        """This one and its neighbours, read aside so that the finger is never kept waiting."""
-        if not self.size or self.size[0] < 50:
-            return False
-        near = [self.files[n] for n in (self.at, self.at - 1, self.at + 1) if 0 <= n < len(self.files)]
-        for path in set(self.pictures) - set(near):
-            del self.pictures[path]
-        missing = [path for path in near if path not in self.pictures and path.endswith(".jpg")]
-        for path in missing:
-            self.pictures[path] = None
-        factor, size = self.area.get_scale_factor(), self.size
-
-        def run():
-            for path in missing:
-                try:
-                    picture = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, size[0] * factor, size[1] * factor, True)
-                except GLib.Error:
-                    picture = False
-                GLib.idle_add(ready, path, picture)
-
-        def ready(path, picture):
-            if path in self.pictures and size == self.size:
-                self.pictures[path] = picture and Gdk.cairo_surface_create_from_pixbuf(picture, factor, None)
-                self.area.queue_draw()
-            return False
-
-        if missing:
-            threading.Thread(target=run, daemon=True).start()
-        return False
-
-    def draw(self, area, context):
-        width, height = area.get_allocated_width(), area.get_allocated_height()
-        context.set_source_rgb(0, 0, 0)
-        context.paint()
-        if self.waiting:
-            self.draw_picture(context, self.quick, width, height)
-        for step in (-1, 0, 1):
-            left = self.shift + step * (width + 24)
-            if 0 <= self.at + step < len(self.files) and -width < left < width:
-                context.save()
-                context.translate(left, 0)
-                self.draw_one(context, self.files[self.at + step], step == 0, width, height)
-                context.restore()
-
-    def draw_picture(self, context, picture, width, height):
-        factor = picture.get_device_scale()[0]  # one that fits is copied dot for dot
-        across, down = picture.get_width() / factor, picture.get_height() / factor
-        scale = min(width / across, height / down)
-        context.save()
-        context.translate((width - across * scale) / 2, (height - down * scale) / 2)
-        context.scale(scale, scale)
-        context.set_source_surface(picture)
-        context.get_source().set_filter(cairo.Filter.FAST if factor > 1 or self.playing else cairo.Filter.GOOD)
-        context.paint()
-        context.restore()
-
-    def draw_one(self, context, path, current, width, height):
-        video = path.endswith(".mp4")
-        picture = self.film if video and current else self.pictures.get(path)
-        if not picture and current and self.at == len(self.files) - 1 and picture is not False:
-            picture = self.quick
-        if picture:
-            self.draw_picture(context, picture, width, height)
-        elif picture is False:
-            context.set_source_rgb(0.7, 0.7, 0.7)
-            context.set_font_size(18)
-            context.move_to(width / 2 - 90, height / 2)
-            context.show_text("Файл не читается")
-        if video and not (current and self.playing):
-            context.set_source_rgba(0, 0, 0, 0.5)
-            context.arc(width / 2, height / 2, 40, 0, 2 * math.pi)
-            context.fill()
-            context.set_source_rgb(1, 1, 1)
-            context.move_to(width / 2 - 11, height / 2 - 18)
-            context.line_to(width / 2 + 20, height / 2)
-            context.line_to(width / 2 - 11, height / 2 + 18)
-            context.fill()
-
-    # Fingers
-
-    def pressed(self, _area, event):
-        if not self.files:
-            return True
-        self.grab = event.x, self.shift, time.monotonic()
-        return True
-
-    def dragged(self, _area, event):
-        if self.grab:
-            self.shift = self.grab[1] + event.x - self.grab[0]
-            if self.shift > 0 and self.at == 0 or self.shift < 0 and self.at == len(self.files) - 1:
-                self.shift /= 3  # nothing further
-            self.area.queue_draw()
-        return True
-
-    def released(self, _area, event):
-        if not self.grab:
-            return True
-        way, spent = event.x - self.grab[0], time.monotonic() - self.grab[2]
-        self.grab = None
-        if abs(way) < 10 and spent < 0.6:
-            self.shift = 0
-            self.play_or_pause()
-            return True
-        width = self.area.get_allocated_width()
-        step = -1 if way > 0 else 1
-        if (abs(way) > width / 4 or abs(way) > 40 and spent < 0.35) and 0 <= self.at + step < len(self.files):
-            self.shift += step * (width + 24)
-            self.turn_to(self.at + step)
-        self.settle()
-        return True
-
-    def settle(self):
-        """Glide to the middle."""
-        begin, start = self.shift, time.monotonic()
-
-        def tick(_area, _clock):
-            if self.grab:
-                return GLib.SOURCE_REMOVE
-            part = min(1, (time.monotonic() - start) / 0.22)
-            self.shift = begin * (1 - part) ** 3
-            self.area.queue_draw()
-            return part < 1
-
-        self.area.add_tick_callback(tick)
-
-    def remove_file(self):
-        if not self.files:
-            return
-        path = self.files[self.at]
-        try:
-            Gio.File.new_for_path(path).trash(None)
-        except GLib.Error as error:
-            self.app.say(f"Не удалилось: {error.message}")
-            return
-        self.app.say("Перенесено в корзину", 2)
-        self.quick = None
-        del self.files[self.at]
-        self.app.after_removal(self.files[-1] if self.files else None)
-        if self.files:
-            self.turn_to(min(self.at, len(self.files) - 1))
-        else:
-            self.app.close_viewer()
-
-    # Video
-
-    def start_film(self, path):
-        self.player = player = Gst.ElementFactory.make("playbin")
-        sink = Gst.parse_bin_from_description(
-            "videoconvert ! videoscale method=nearest-neighbour ! video/x-raw,format=BGRx,width=(int)[1,1024],"
-            "height=(int)[1,1024],pixel-aspect-ratio=1/1 ! videoflip video-direction=auto "
-            "! appsink name=out emit-signals=true max-buffers=1 drop=true", True)
-        out = sink.get_by_name("out")
-        for signal, pull in (("new-preroll", "pull-preroll"), ("new-sample", "pull-sample")):
-            out.connect(signal, self.frame, pull, player)
-        player.set_property("video-sink", sink)
-        player.set_property("uri", GLib.filename_to_uri(path))
-        bus = player.get_bus()
-        bus.add_signal_watch()
-        bus.connect("message::eos", lambda *_: self.film_ended(player))
-        bus.connect("message::error", lambda _b, m: self.app.say("Видео не читается: " + m.parse_error()[0].message))
-        player.set_state(Gst.State.PAUSED)
-
-    def frame(self, sink, pull, player):
-        picture = to_surface(sink.emit(pull))
-
-        def put():
-            if player is self.player:
-                self.film = picture
-                self.area.queue_draw()
-            return False
-
-        GLib.idle_add(put)
-        return Gst.FlowReturn.OK
-
-    def play_or_pause(self):
-        if self.player:
-            self.playing = not self.playing
-            self.player.set_state(Gst.State.PLAYING if self.playing else Gst.State.PAUSED)
-            self.area.queue_draw()
-
-    def pause(self):
-        if self.playing:
-            self.play_or_pause()
-
-    def film_ended(self, player):
-        if player is self.player:
-            self.pause()
-            player.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT, 0)
-
-    def stop_film(self):
-        player, self.player, self.film, self.playing = self.player, None, None, False
-        if player:
-            player.get_bus().remove_signal_watch()
-            player.set_state(Gst.State.NULL)
-
-
-def to_surface(sample):
-    shape, buffer = sample.get_caps().get_structure(0), sample.get_buffer()
-    width, height = shape.get_value("width"), shape.get_value("height")
-    data = bytearray(buffer.extract_dup(0, buffer.get_size()))
-    return cairo.ImageSurface.create_for_data(data, cairo.Format.RGB24, width, height, width * 4)
-
-
 class Click:
     """The sound of the shutter, kept ready so that it comes with the press."""
 
@@ -512,13 +206,14 @@ class Click:
             self.pipeline.set_state(Gst.State.NULL)
 
 
-class App(Gtk.Application):
+class App(Gtk.Application, Buttons):
     def __init__(self):
         super().__init__(application_id="cc.latte.Camera")
         self.window = self.camera = self.recorder = self.click = None
         self.sensor = BACK
         self.video = self.closing = False
-        self.orientation = "right-up"
+        self.orientation = "right-up"  # of the tablet, for the files
+        self.upright = None  # the same for the screen, which follows later or not at all when locked
         self.busy = self.saving = self.opening = False
         self.in_front = True
         self.wanted = []  # buttons pressed while the camera was focusing or saving
@@ -952,28 +647,6 @@ class App(Gtk.Application):
         self.click.rest()
         self.screen.set_state(Gst.State.NULL)
 
-    def button(self, drawing, style, name, action, size=24):
-        button = Gtk.Button(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
-        self.dress(button, drawing, style, name, size)
-        button.connect("clicked", action)
-        return button
-
-    def dress(self, button, drawing, style, name, size):
-        """A picture instead of words; screen readers still get the name."""
-        picture = Gtk.DrawingArea()
-        picture.set_size_request(size, size)
-
-        def draw(area, context):
-            context.translate(area.get_allocated_width() / 2, area.get_allocated_height() / 2)
-            chosen = isinstance(button, Gtk.RadioButton) and button.get_active()
-            context.set_source_rgb(*((0, 0, 0) if chosen else (1, 1, 1)))
-            drawing(context, self)
-
-        picture.connect("draw", draw)
-        button.add(picture)
-        button.get_style_context().add_class(style)
-        button.get_accessible().set_name(name)
-
     def say(self, text, seconds=3):
         self.note.set_text(text)
         self.note.show()
@@ -992,7 +665,34 @@ class App(Gtk.Application):
             self.proxy.connect("g-properties-changed", lambda *_: self.turn())
         except GLib.Error:
             self.proxy = None
+        try:
+            self.shell = Gio.DBusProxy.new_for_bus_sync(
+                Gio.BusType.SESSION, Gio.DBusProxyFlags.DO_NOT_LOAD_PROPERTIES, None, "org.gnome.Mutter.DisplayConfig",
+                "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig", None)
+            self.shell.connect("g-signal", lambda *_: self.ask_screen())
+        except GLib.Error:
+            self.shell = None
+        self.stage.connect("size-allocate", lambda *_: self.ask_screen())
+        self.ask_screen()
         self.turn(False)
+
+    def ask_screen(self):
+        """How the shell has turned the screen. The preview goes by it, or it could lie on its head
+        between buttons that stand upright."""
+        def told(shell, result):
+            try:
+                screens = shell.call_finish(result).unpack()[2]
+            except GLib.Error:
+                return
+            way = SCREEN.get(screens[0][3]) if screens else None
+            if way != self.upright:
+                self.upright = way
+                if self.camera:
+                    self.flip.set_property("video-direction", self.direction())
+
+        if self.shell:
+            self.shell.call("GetCurrentState", None, 0, 2000, None, told)
+        return False
 
     def turn(self, apply=True):
         value = self.proxy and self.proxy.get_cached_property("AccelerometerOrientation")
@@ -1001,10 +701,12 @@ class App(Gtk.Application):
             self.orientation = name
         if apply and self.camera:
             self.flip.set_property("video-direction", self.direction())
+        for wait in (300, 1000):  # upside down is no change of size, and the shell may not tell
+            GLib.timeout_add(wait, self.ask_screen)
 
     def direction(self):
         """GstVideoOrientationMethod: the preview turns with the screen, the front one is a mirror."""
-        turn = TURN[self.sensor][self.orientation]
+        turn = TURN[self.sensor][self.upright or self.orientation]
         if self.sensor == FRONT:
             return {0: 4, 90: 6, 180: 5, 270: 7}[turn]
         return {0: 0, 90: 1, 180: 2, 270: 3}[turn]
@@ -1165,7 +867,7 @@ class App(Gtk.Application):
         if 0 <= across <= 1 and 0 <= down <= 1:
             # From the picture as it is held back to the picture of the sensor
             self.focus({0: (across, down), 90: (down, 1 - across), 180: (1 - across, 1 - down),
-                        270: (1 - down, across)}[TURN[BACK][self.orientation]], (event.x, event.y))
+                        270: (1 - down, across)}[TURN[BACK][self.upright or self.orientation]], (event.x, event.y))
 
     def focus(self, spot=(0.5, 0.5), place=None):
         if self.sensor != BACK or self.busy:

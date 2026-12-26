@@ -1,0 +1,13 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+#, c-format
+msgid "Authentication type of wifi network “%s” not supported"
+msgstr "Способ входа в сеть Wi-Fi «%s» не поддерживается"
+
+#, c-format
+msgid "Enter password for the wifi network “%s”"
+msgstr "Введите пароль сети Wi-Fi «%s»"
+
+msgid "Unknown application"
+msgstr "Неизвестное приложение"

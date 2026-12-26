@@ -293,7 +293,7 @@ class Camera:
         sample = self.frame()
         if sample is None:
             raise RuntimeError("камера не отдаёт кадры")
-        method = ({0: "horizontal-flip", 90: "upper-right-diagonal", 180: "vertical-flip", 270: "upper-left-diagonal"}
+        method = ({0: "horizontal-flip", 90: "upper-left-diagonal", 180: "vertical-flip", 270: "upper-right-diagonal"}
                   if mirror else {0: "none", 90: "clockwise", 180: "rotate-180", 270: "counterclockwise"})[turn]
         look = self.auto.look
         colour = " ".join(f"{name}={value:.3f}" for name, value in balance(look, self.auto.dark).items())
@@ -321,7 +321,8 @@ def h264_encoder(kilobits):
     """The chip encodes H.264 itself, but the free build of the driver lacks the programs for it and
     crashes; i965-va-driver-shaders has them. Without that package the processor does the work."""
     if os.path.exists("/usr/share/doc/i965-va-driver-shaders") and Gst.ElementFactory.find("vah264enc"):
-        return f"vah264enc bitrate={kilobits} key-int-max=60"
+        # Straight into the encoder a frame now and then loses its first 128 KB: a black band on top
+        return f"vapostproc ! video/x-raw(memory:VAMemory),format=NV12 ! vah264enc bitrate={kilobits} key-int-max=60"
     return f"videoconvert ! openh264enc bitrate={kilobits * 1000} complexity=low gop-size=60"
 
 

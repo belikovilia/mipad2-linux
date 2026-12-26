@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Viewer
+Name[ru]=Просмотр
+Comment=Photos and videos
+Comment[ru]=Фото и видео
+Exec=/usr/local/bin/latte-viewer %F
+Icon=multimedia-photo-viewer
+Categories=Graphics;Viewer;
+MimeType=image/jpeg;image/png;image/webp;image/gif;image/bmp;image/tiff;image/heic;image/heif;image/avif;image/svg+xml;video/mp4;video/quicktime;video/x-matroska;video/webm;video/x-msvideo;video/3gpp;video/ogg;
+X-Purism-FormFactor=Workstation;Mobile;

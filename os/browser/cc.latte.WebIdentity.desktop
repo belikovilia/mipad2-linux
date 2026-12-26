@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Web identity
+Name[ru]=Вид в интернете
+Comment=What web sites are told about this device
+Comment[ru]=Каким сайты видят это устройство: компьютер, телефон, планшет
+Exec=/usr/local/bin/latte-web-identity
+Icon=preferences-system-network
+Categories=Settings;
+X-Purism-FormFactor=Workstation;Mobile;

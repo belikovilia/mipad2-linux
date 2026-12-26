@@ -1,0 +1,179 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Load request cancelled"
+msgstr "Загрузка отменена"
+
+msgid "Not allowed to use restricted network port"
+msgstr "Этот сетевой порт запрещён"
+
+msgid "URL cannot be shown"
+msgstr "Не удаётся показать этот адрес"
+
+msgid "Frame load was interrupted"
+msgstr "Загрузка фрейма прервана"
+
+msgid "Content with the specified MIME type cannot be shown"
+msgstr "Содержимое этого типа нельзя показать"
+
+msgid "File does not exist"
+msgstr "Файл не существует"
+
+msgid "Printer not found"
+msgstr "Принтер не найден"
+
+msgid "Invalid page range"
+msgstr "Неверный диапазон страниц"
+
+msgid "The site %s:%i requests a username and password"
+msgstr "Сайт %s:%i запрашивает имя пользователя и пароль"
+
+msgid "_Remember password"
+msgstr "_Запомнить пароль"
+
+msgid "Server message:"
+msgstr "Сообщение сервера:"
+
+msgid "Details"
+msgstr "Подробности"
+
+msgid "Choose Files"
+msgstr "Выбрать файлы"
+
+msgid "Copy Image _Address"
+msgstr "Копировать _адрес изображения"
+
+msgid "Open _Video in New Window"
+msgstr "Открыть _видео в новом окне"
+
+msgid "Open _Audio in New Window"
+msgstr "Открыть _аудио в новом окне"
+
+msgid "Cop_y Video Link Location"
+msgstr "Копировать _ссылку на видео"
+
+msgid "Cop_y Audio Link Location"
+msgstr "Копировать _ссылку на аудио"
+
+msgid "_Toggle Media Controls"
+msgstr "Показать или скрыть _управление"
+
+msgid "Toggle Media _Loop Playback"
+msgstr "_Повторять по кругу"
+
+msgid "Switch Video to _Fullscreen"
+msgstr "Видео во весь _экран"
+
+msgid "_Play"
+msgstr "_Воспроизвести"
+
+msgid "_Pause"
+msgstr "_Пауза"
+
+msgid "_Mute"
+msgstr "_Без звука"
+
+msgid "_Outline"
+msgstr "_Контур"
+
+msgid "Missing Plug-in"
+msgstr "Нет модуля"
+
+msgid "Plug-in Failure"
+msgstr "Сбой модуля"
+
+msgid " files"
+msgstr " файлов"
+
+msgid "Loading..."
+msgstr "Загрузка…"
+
+msgid "Live Broadcast"
+msgstr "Прямой эфир"
+
+msgid "mute"
+msgstr "выключить звук"
+
+msgid "unmute"
+msgstr "включить звук"
+
+msgid "play"
+msgstr "воспроизвести"
+
+msgid "pause"
+msgstr "пауза"
+
+msgid "elapsed time"
+msgstr "прошло"
+
+msgid "remaining time"
+msgstr "осталось"
+
+msgid "enter fullscreen"
+msgstr "во весь экран"
+
+msgid "exit fullscreen"
+msgstr "выйти из полноэкранного режима"
+
+msgid "fast forward"
+msgstr "вперёд"
+
+msgid "fast reverse"
+msgstr "назад"
+
+msgid "show closed captions"
+msgstr "показать субтитры"
+
+msgid "hide closed captions"
+msgstr "скрыть субтитры"
+
+msgid "back 30 seconds"
+msgstr "на 30 секунд назад"
+
+msgid "value missing"
+msgstr "заполните это поле"
+
+msgid "type mismatch"
+msgstr "неверный тип значения"
+
+msgid "pattern mismatch"
+msgstr "значение не подходит по формату"
+
+msgid "too long"
+msgstr "слишком длинное значение"
+
+msgid "range underflow"
+msgstr "значение слишком маленькое"
+
+msgid "range overflow"
+msgstr "значение слишком большое"
+
+msgid "step mismatch"
+msgstr "недопустимое значение"
+
+msgid "Unacceptable TLS certificate"
+msgstr "Недействительный сертификат TLS"
+
+msgid "Play"
+msgstr "Воспроизвести"
+
+msgid "Pause"
+msgstr "Пауза"
+
+msgid "Play / Pause"
+msgstr "Воспроизвести / пауза"
+
+msgid "Time:"
+msgstr "Время:"
+
+msgid "Exit Fullscreen"
+msgstr "Выйти из полноэкранного режима"
+
+msgid "Exit from fullscreen mode"
+msgstr "Выйти из полноэкранного режима"
+
+msgid "Select Files"
+msgstr "Выберите файлы"
+
+msgid "Select File"
+msgstr "Выберите файл"
