@@ -54,11 +54,15 @@ libelf, libssl, bc, zstd, kmod, компилятор C для хоста):
 ```bash
 export ARCH=x86 LLVM=-19 KCFLAGS="-march=slm -mtune=slm"
 make O=../out xiaomipad2_defconfig
-scripts/config --file ../out/.config --set-str LOCALVERSION "-latte1" -d LOCALVERSION_AUTO
+scripts/config --file ../out/.config --set-str LOCALVERSION "-latte2" -d LOCALVERSION_AUTO
+scripts/kconfig/merge_config.sh -m -O ../out ../out/.config /path/to/mipad2-linux/kernel/android.config   # приложения Android
 make O=../out olddefconfig
 make O=../out -j4 bzImage modules
 make O=../out INSTALL_MOD_PATH="$(realpath ..)/stage" modules_install
 ```
+
+С Secure Boot ядро загружает только подписанные модули. Модули камеры собираются отдельно, их надо подписать после `strip`:
+`../out/scripts/sign-file sha512 ../out/certs/signing_key.pem ../out/certs/signing_key.x509 модуль.ko`.
 
 Для упаковки нужны Ubuntu amd64 shim-signed, grub-efi-amd64-signed,
 grub-common, BusyBox static amd64, cpio, gzip, kmod, openssl, sbsigntool,
@@ -67,7 +71,7 @@ file и Python 3. Из репозитория mipad2-linux:
 ```bash
 OUT_DIR=/path/to/empty-staging STOCK_DSDT=/path/to/original/DSDT.aml \
 KERNEL_IMAGE=/path/to/out/arch/x86/boot/bzImage \
-MODULES_DIR=/path/to/stage/lib/modules/7.2.0-latte1 \
+MODULES_DIR=/path/to/stage/lib/modules/7.2.0-latte2 \
 SIGN_KEY=/protected/key.pem SIGN_CERT=/protected/cert.pem \
 bash kernel/build-shim-usb.sh
 ```

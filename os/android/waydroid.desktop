@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Android
+GenericName=Приложения Android
+Comment=Рабочий стол Android и его приложения
+Exec=waydroid
+Icon=waydroid
+Categories=X-WayDroid-App;Utility;
+Keywords=android;андроид;waydroid;apk;
+X-Purism-FormFactor=Workstation;Mobile;
+Actions=stop;
+
+[Desktop Action stop]
+Name=Остановить Android
+Exec=waydroid session stop
+Icon=waydroid
