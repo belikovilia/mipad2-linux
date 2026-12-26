@@ -63,6 +63,14 @@ def limited(values):
                 saturation=values["saturation"] * 224 / 255)
 
 
+def cut(zoom, width, height):
+    """videocrop settings that keep the middle of the picture. Both sides shrink in the same even steps,
+    so that it stays exactly 4:3."""
+    step = 2 * round(width * (1 - 1 / zoom) / 16)
+    across, down = step * 4, step * 4 * height // width
+    return dict(left=across, right=across, top=down, bottom=down)
+
+
 def subdevices():
     found = {}
     for path in glob.glob("/sys/class/video4linux/v4l-subdev*"):
@@ -174,7 +182,7 @@ class Camera:
         Gst.init(None)
         width, height = width or SENSORS[sensor]["size"][0], height or SENSORS[sensor]["size"][1]
         nodes = subdevices()
-        self.sensor = sensor
+        self.sensor, self.size = sensor, (width, height)
         self.on_stats = on_stats
         self.auto = Automatics(sensor, nodes[sensor])
         node = video_node()
@@ -258,7 +266,11 @@ class Camera:
         if lens is None:
             return None
         if not hasattr(self, "lens"):
-            self.lens = os.open(lens, os.O_RDWR | os.O_CLOEXEC)
+            try:
+                self.lens = os.open(lens, os.O_RDWR | os.O_CLOEXEC)
+            except OSError as error:
+                print("Focus motor:", error)
+                return None
 
         self.spot = spot
         self.auto.hold = True
@@ -288,8 +300,9 @@ class Camera:
         look(best[1])
         return best[1]
 
-    def save(self, path, turn=0, mirror=False):
+    def save(self, path, turn=0, mirror=False, zoom=1.0):
         """Write the next frame as a JPEG, turned the way the tablet is held."""
+        crop = " ".join(f"{name}={value}" for name, value in cut(zoom, *self.size).items())
         sample = self.frame()
         if sample is None:
             raise RuntimeError("камера не отдаёт кадры")
@@ -300,7 +313,7 @@ class Camera:
         sharp = 0.8 + 0.8 * look.sharpness  # a negative blur sharpens
         sharpen = f"! gaussianblur sigma=-{sharp:.2f} ! videoconvert " if sharp > 0.1 else ""
         pipeline = Gst.parse_launch(
-            f"appsrc name=in ! videobalance {colour} ! videoconvert {sharpen}! videoflip method={method} ! videoconvert ! video/x-raw,format=RGB ! jpegenc quality=92 ! filesink name=out")
+            f"appsrc name=in ! videocrop {crop} ! videobalance {colour} ! videoconvert {sharpen}! videoflip method={method} ! videoconvert ! video/x-raw,format=RGB ! jpegenc quality=92 ! filesink name=out")
         pipeline.get_by_name("out").set_property("location", path)
         source = pipeline.get_by_name("in")
         source.set_property("caps", sample.get_caps())
@@ -337,7 +350,7 @@ class Recorder:
         # Written in pieces first, so that a sudden loss of power leaves a file that still plays
         self.pipeline = Gst.parse_launch(
             "appsrc name=in is-live=true format=time max-buffers=6 leaky-type=downstream "
-            "! videobalance name=tone ! videoflip name=flip ! queue max-size-buffers=3 "
+            "! videocrop name=crop ! videobalance name=tone ! videoflip name=flip ! queue max-size-buffers=3 "
             f"! videoscale ! video/x-raw,width={width},height={height},pixel-aspect-ratio=1/1 "
             # vah264enc counts frames instead of reading their times, so they have to come evenly
             "! videorate ! video/x-raw,framerate=30/1 "
@@ -352,8 +365,17 @@ class Recorder:
         self.tone = self.pipeline.get_by_name("tone")
         self.flip = self.pipeline.get_by_name("flip")
         self.colour(colours)
-        self.frames = 0
+        self.frames, self.paused = 0, False
         self.pipeline.set_state(Gst.State.PLAYING)
+
+    def pause(self, on):
+        """The time of the pipeline stands still meanwhile, so the file has no gap."""
+        self.paused = on
+        self.pipeline.set_state(Gst.State.PAUSED if on else Gst.State.PLAYING)
+
+    def zoom(self, margins):
+        for name, value in margins.items():
+            self.pipeline.get_by_name("crop").set_property(name, value)
 
     def colour(self, values):
         for name, value in limited(values).items():
@@ -366,7 +388,7 @@ class Recorder:
 
     def push(self, frame, caps):
         clock = self.pipeline.get_clock()
-        if not clock:  # still starting
+        if not clock or self.paused:  # no clock: still starting
             return
         frame.pts = frame.dts = max(0, clock.get_time() - self.pipeline.get_base_time())
         frame.duration = Gst.CLOCK_TIME_NONE
@@ -379,6 +401,8 @@ class Recorder:
 
     def finish(self):
         """Close the file; takes up to a few seconds."""
+        if self.paused:
+            self.pause(False)
         self.feed.emit("end-of-stream")
         sound = self.pipeline.get_by_name("sound")
         if sound:

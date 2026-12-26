@@ -13,6 +13,21 @@ from gi.repository import Gdk, Gio, GLib, Gst, Gtk
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), "/usr/local/lib/latte"]
 from latte_viewer import PHOTOS, VIDEOS, Buttons, Viewer
 
+PLAYER = "io.github.celluloid_player.Celluloid.desktop"
+
+
+def is_film(path):
+    """A video that the camera did not take: a player with subtitles and sound tracks suits it better."""
+    videos = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS) or GLib.get_home_dir()
+    return path.lower().endswith(VIDEOS) and os.path.dirname(path) != os.path.join(videos, "Камера")
+
+
+def play(path):
+    try:
+        return Gio.DesktopAppInfo.new(PLAYER).launch_uris([GLib.filename_to_uri(path)], None)
+    except (TypeError, GLib.Error):  # not installed
+        return False
+
 
 class App(Gtk.Application, Buttons):
     def __init__(self):
@@ -45,6 +60,10 @@ class App(Gtk.Application, Buttons):
 
     def do_open(self, files, _count, _hint):
         paths = [file.get_path() for file in files if file.get_path()]
+        if len(paths) == 1 and is_film(os.path.abspath(paths[0])) and play(os.path.abspath(paths[0])):
+            if not self.window.get_visible():
+                self.window.destroy()
+            return
         if not paths:
             self.say("Этот файл открыть нельзя", 0)
         elif len(paths) > 1:

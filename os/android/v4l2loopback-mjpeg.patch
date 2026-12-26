@@ -1,0 +1,22 @@
+v4l2loopback 0.15.4: a buffer for a compressed picture is as big as w*h*4, but the USB camera part of
+Android takes no buffer over w*h*2 and gives up. MJPEG of these cameras is never that big anyway.
+--- a/v4l2loopback_formats.h
++++ b/v4l2loopback_formats.h
+@@ -318,7 +318,7 @@
+ 	{
+ 		.name = "Motion-JPEG",
+ 		.fourcc = V4L2_PIX_FMT_MJPEG,
+-		.depth = 32,
++		.depth = 16,
+ 		.flags = FORMAT_FLAGS_COMPRESSED,
+ 	},
+ #endif /* V4L2_PIX_FMT_MJPEG */
+@@ -326,7 +326,7 @@
+ 	{
+ 		.name = "JFIF JPEG",
+ 		.fourcc = V4L2_PIX_FMT_JPEG,
+-		.depth = 32,
++		.depth = 16,
+ 		.flags = FORMAT_FLAGS_COMPRESSED,
+ 	},
+ #endif /* V4L2_PIX_FMT_JPEG */

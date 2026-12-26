@@ -1,0 +1,8 @@
+[Unit]
+Description=Mi Pad 2 cameras for Android
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/local/bin/latte-android-camera
+Restart=on-failure
+RestartSec=5

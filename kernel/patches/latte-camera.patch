@@ -52,3 +52,25 @@
  	}
  
  	cci_multi_reg_write(sensor->regmap, t4ka3_init_config,
+--- a/drivers/media/i2c/dw9719.c
++++ b/drivers/media/i2c/dw9719.c
+@@ -269,8 +269,9 @@
+ 	for (val = dw9719->ctrls.focus->val; val >= 0;
+ 	     val -= DW9719_CTRL_STEPS) {
+ 		ret = dw9719_t_focus_abs(dw9719, val);
++		/* An error returned from here would block the device until the next boot */
+ 		if (ret)
+-			return ret;
++			break;
+ 
+ 		usleep_range(DW9719_CTRL_DELAY_US, DW9719_CTRL_DELAY_US + 10);
+ 	}
+@@ -287,6 +288,8 @@
+ 	int val;
+ 
+ 	ret = dw9719_power_up(dw9719, false);
++	if (ret)	/* the bus may have been busy */
++		ret = dw9719_power_up(dw9719, false);
+ 	if (ret)
+ 		return ret;
+ 

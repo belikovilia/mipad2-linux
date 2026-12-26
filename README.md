@@ -9,6 +9,7 @@
 - [Второй монитор для Kubuntu по кабелю](docs/kubuntu-usb-display.md) — [`pc/mipad2-display`](pc/mipad2-display) на компьютере и «Второй экран» на планшете.
 - [`os/drawing/`](os/drawing/README.md) — рисование несколькими пальцами без задержек.
 - [`os/camera/`](os/camera/README.md) — приложение «Камера»: фото, видео, автофокус (экспериментально).
+- [`os/films/`](os/films/README.md) — фильмы: аппаратное декодирование в Celluloid.
 - [`os/check/`](os/check/README.md) — «Проверка планшета»: тест экрана, касаний, звука, камер, датчиков и связи.
 - [`os/prism/`](os/prism/README.md) — Prism Desktop, кнопки Home Assistant.
 - [`os/sensors/`](os/sensors/README.md) — датчик освещённости для Home Assistant.
