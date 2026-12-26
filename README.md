@@ -13,6 +13,7 @@
 - [`os/prism/`](os/prism/README.md) — Prism Desktop, кнопки Home Assistant.
 - [`os/sensors/`](os/sensors/README.md) — датчик освещённости для Home Assistant.
 - [Приложение «Датчики»](os/sensors/latte-sensors.md) — температуры, аккумулятор, зарядка, свет и движение на одном экране.
+- [Код блокировки](os/lock-pin/README.md) — отдельный цифровой код для экрана блокировки Phosh.
 - [Погода: сравнение](os/weather/README.md) — прогнозы пяти источников рядом и замер ближайшего аэропорта.
 - [Тестовый комплект USB](kernel/build-shim-usb.sh) — отдельный `EFI/ubuntu` с подписанным shim, GRUB, ядром `7.2.0-latte1` и временными модулями. Не заменяет стандартный загрузчик.
 - [`kernel/`](kernel/README.md) — бинарный патчер `DSDT.aml` (`FTSC0001` тачскрин + `PCI0.URT1` Bluetooth), initramfs-скрипт, `grub.cfg` (с `mitigations=off`, `usbcore.autosuspend=-1`, `fwsetup` для входа в BIOS) и воспроизводимая сборка standalone `LATTE72.EFI`.
