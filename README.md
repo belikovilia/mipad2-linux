@@ -8,6 +8,7 @@
 - [`os/tuning/`](os/tuning/README.md) — ток зарядки, память, видео.
 - [Второй монитор для Kubuntu по кабелю](docs/kubuntu-usb-display.md) — [`pc/mipad2-display`](pc/mipad2-display) на компьютере и «Второй экран» на планшете.
 - [`os/sensors/`](os/sensors/README.md) — датчик освещённости для Home Assistant.
+- [Приложение «Датчики»](os/sensors/latte-sensors.md) — температуры, аккумулятор, зарядка, свет и движение на одном экране.
 - [Тестовый комплект USB](kernel/build-shim-usb.sh) — отдельный `EFI/ubuntu` с подписанным shim, GRUB, ядром `7.2.0-latte1` и временными модулями. Не заменяет стандартный загрузчик.
 - [`kernel/`](kernel/README.md) — бинарный патчер `DSDT.aml` (`FTSC0001` тачскрин + `PCI0.URT1` Bluetooth), initramfs-скрипт, `grub.cfg` (с `mitigations=off`, `usbcore.autosuspend=-1`, `fwsetup` для входа в BIOS) и воспроизводимая сборка standalone `LATTE72.EFI`.
 - [`firmware/`](firmware/README.md) — ALSA UCM2 профили для кодека **RT5659** и двух усилителей **TFA9890**, а также `60-keyboard.hwdb` для нижних сенсорных кнопок (`Menu / Home / Back`).
