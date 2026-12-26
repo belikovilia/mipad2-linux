@@ -1,0 +1,112 @@
+#!/usr/bin/python3 -I
+"""Volume keys of the Mi Pad 2, with "volume down + power" as a key of its own.
+
+The volume keys are taken over and sent on through a virtual keyboard. Volume down waits up
+to HOLD seconds for the power button: pressed together they become KEY_SHOT for latte-screen,
+and the volume stays as it was. If this program stops, the kernel gives the keys back."""
+import fcntl
+import glob
+import os
+import select
+import struct
+import sys
+import time
+
+EVENT = struct.Struct("llHHi")
+EV_SYN, EV_KEY = 0, 1
+DOWN, UP, POWER, SHOT = 114, 115, 116, 0x27A  # the last one is KEY_SELECTIVE_SCREENSHOT
+EVIOCGRAB = 0x40044590
+UI_SET_EVBIT, UI_SET_KEYBIT, UI_DEV_SETUP, UI_DEV_CREATE = 0x40045564, 0x40045565, 0x405C5503, 0x5501
+NAME = b"Mi Pad 2 keys"
+BUS_HOST, BUS_VIRTUAL = "0019", 6
+HOLD = 0.2
+
+
+def has(device, code):
+    words = open(device + "/capabilities/key").read().split()
+    return int(words[-1 - code // 64], 16) >> code % 64 & 1 if code // 64 < len(words) else 0
+
+
+def keyboard():
+    fd = os.open("/dev/uinput", os.O_WRONLY)
+    fcntl.ioctl(fd, UI_SET_EVBIT, EV_KEY)
+    for code in (DOWN, UP, SHOT):
+        fcntl.ioctl(fd, UI_SET_KEYBIT, code)
+    fcntl.ioctl(fd, UI_DEV_SETUP, struct.pack("HHHH80sI", BUS_VIRTUAL, 0x2717, 2, 1, NAME, 0))
+    fcntl.ioctl(fd, UI_DEV_CREATE)
+    return fd
+
+
+class Keys:
+    def __init__(self, out):
+        self.out = out
+        self.waiting = None    # when volume down has to be sent on
+        self.held = False      # volume down is under the finger
+        self.taken = False     # ... and belongs to a screenshot
+        self.power = -HOLD     # when the power button was pressed
+
+    def send(self, code, *values):
+        for value in values:
+            os.write(self.out, EVENT.pack(0, 0, EV_KEY, code, value) + EVENT.pack(0, 0, EV_SYN, 0, 0))
+
+    def shot(self):
+        if not self.taken and self.waiting is None:  # it was sent on already
+            self.send(DOWN, 0)
+        self.waiting, self.taken = None, True
+        self.send(SHOT, 1, 0)
+
+    def key(self, code, value, now):
+        if code == POWER and value == 1:
+            if self.held and not self.taken:
+                self.shot()
+            self.power = now
+        elif code == UP and value != 2:
+            self.send(UP, value)
+        elif code == DOWN and value == 1:
+            self.held, self.taken, self.waiting = True, False, now + HOLD
+            if now - self.power < HOLD:
+                self.shot()
+        elif code == DOWN and value == 0:
+            self.late(self.waiting)
+            if self.held and not self.taken:
+                self.send(DOWN, 0)
+            self.held = self.taken = False
+
+    def late(self, now):
+        """Nobody pressed the power button: it is about the volume."""
+        if self.waiting is not None and now >= self.waiting:
+            self.waiting = None
+            self.send(DOWN, 1)
+
+
+def main():
+    volume, power = [], []
+    for device in glob.glob("/sys/class/input/event*/device"):
+        # only what is built into the tablet; Intel HID, which also reports these keys, is host too
+        if open(device + "/id/bustype").read().strip() != BUS_HOST:
+            continue
+        path = "/dev/input/" + device.split("/")[4]
+        if open(device + "/name").read().strip() == "gpio-keys" and has(device, DOWN):
+            volume.append(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
+        elif has(device, POWER):
+            power.append(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
+    if not volume or not power:
+        sys.exit("the keys of the tablet are not there")
+    keys = Keys(keyboard())
+    time.sleep(0.5)  # let the shell find the new keyboard before the old one goes silent
+    for fd in volume:
+        fcntl.ioctl(fd, EVIOCGRAB, 1)
+    while True:
+        rest = None if keys.waiting is None else max(0, keys.waiting - time.monotonic())
+        ready = select.select(volume + power, (), (), rest)[0]
+        now = time.monotonic()
+        for fd in ready:
+            for _s, _us, kind, code, value in EVENT.iter_unpack(os.read(fd, EVENT.size * 64)):
+                # the volume keys count only from the device that is ours
+                if kind == EV_KEY and (fd in volume) == (code in (DOWN, UP)):
+                    keys.key(code, value, now)
+        keys.late(now)
+
+
+if __name__ == "__main__":
+    main()

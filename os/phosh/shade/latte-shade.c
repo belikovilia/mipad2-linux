@@ -2,6 +2,7 @@
  * Phosh quick-settings plugin for the Mi Pad 2.
  * The tile switches automatic brightness. A line under the brightness slider shows
  * the light sensor on the left, the brightness and what the backlight draws on the right.
+ * The popup of the volume keys says "Громкость".
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -341,6 +342,35 @@ latte_shade_init (LatteShade *self)
 }
 
 
+/* The popup of the volume keys is captioned with the name of the sound port ("Speaker") */
+static void
+name_volume (GObject *popup)
+{
+  const char *wanted = "Громкость";
+  g_autofree char *icon = NULL;
+  g_autofree char *label = NULL;
+
+  g_object_get (popup, "icon-name", &icon, "label", &label, NULL);
+  if (icon && g_str_has_prefix (icon, "audio-volume") && g_strcmp0 (label, wanted) != 0)
+    g_object_set (popup, "label", wanted, NULL);
+}
+
+
+static gboolean
+on_any_show (GSignalInvocationHint *hint, guint n, const GValue *values, gpointer data)
+{
+  GObject *widget = g_value_get_object (&values[0]);
+
+  if (g_str_equal (G_OBJECT_TYPE_NAME (widget), "PhoshOsdWindow") && !g_object_get_data (widget, "latte")) {
+    g_object_set_data (widget, "latte", GINT_TO_POINTER (TRUE));
+    name_volume (widget);
+    g_signal_connect (widget, "notify::label", G_CALLBACK (name_volume), NULL);
+    g_signal_connect (widget, "notify::icon-name", G_CALLBACK (name_volume), NULL);
+  }
+  return TRUE;
+}
+
+
 char **g_io_phosh_plugin_latte_shade_query (void);
 
 void
@@ -349,6 +379,8 @@ g_io_module_load (GIOModule *module)
   g_type_module_use (G_TYPE_MODULE (module));
   latte_shade_register_type (G_TYPE_MODULE (module));
   g_io_extension_point_implement (POINT, LATTE_TYPE_SHADE, "latte-shade", 10);
+  g_type_class_unref (g_type_class_ref (GTK_TYPE_WIDGET));  /* the signal has to exist */
+  g_signal_add_emission_hook (g_signal_lookup ("show", GTK_TYPE_WIDGET), 0, on_any_show, NULL, NULL);
 }
 
 

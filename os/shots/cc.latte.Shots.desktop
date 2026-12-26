@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Screenshots
+Name[ru]=Скриншоты
+Comment=How to take screenshots and where to save them
+Comment[ru]=Как делать скриншоты и куда их сохранять
+Exec=/usr/local/bin/latte-shot-settings
+Icon=org.gnome.Screenshot
+Categories=Settings;
+X-Purism-FormFactor=Workstation;Mobile;

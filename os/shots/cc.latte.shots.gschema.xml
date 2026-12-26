@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="cc.latte.shots" path="/cc/latte/shots/">
+    <key name="keys" type="b">
+      <default>true</default>
+      <summary>Volume down and power together take a screenshot</summary>
+    </key>
+    <key name="fingers" type="b">
+      <default>true</default>
+      <summary>Three fingers down the screen take a screenshot</summary>
+    </key>
+    <key name="flash" type="b">
+      <default>true</default>
+      <summary>Flash and sound</summary>
+    </key>
+    <key name="notify" type="b">
+      <default>true</default>
+      <summary>Show a notification that opens the screenshot</summary>
+    </key>
+    <key name="format" type="s">
+      <choices><choice value="png"/><choice value="jpg"/></choices>
+      <default>'png'</default>
+      <summary>File format</summary>
+    </key>
+    <key name="folder" type="s">
+      <default>''</default>
+      <summary>Where to save; empty is Pictures/Screenshots</summary>
+    </key>
+  </schema>
+</schemalist>

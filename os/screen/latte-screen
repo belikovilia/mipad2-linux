@@ -5,27 +5,81 @@
 #    or another application inhibits it, or an external keyboard or mouse is connected;
 #  - follows the power save mode that the shell sets;
 #  - the power button turns the screen off and on;
-#  - a tap on the dark screen only wakes it, applications do not see that tap.
+#  - a tap on the dark screen only wakes it, applications do not see that tap;
+#  - volume down + power (from latte-keys) and three fingers down the screen take a screenshot.
 import fcntl
 import glob
 import os
 import signal
 import struct
+import sys
 import time
 
 from gi.repository import Gio, GLib
+
+sys.path.insert(0, "/usr/local/lib/latte")
+import latte_shots as shots
 
 BL_POWER = "/sys/class/backlight/lcd-backlight/bl_power"
 BUTTONS = "/sys/class/leds/mipad2:white:touch-buttons-backlight/brightness"
 TOUCH = "FTSC1000:00 2808:509C"
 POWER_KEYS = ("gpio-keys", "Power Button", "Intel HID events")
+OUR_KEYS = "Mi Pad 2 keys"  # the virtual keyboard of latte-keys
 EVIOCGRAB = 0x40044590
 EVENT = struct.Struct("llHHi")
-EV_KEY, BTN_TOUCH, KEY_POWER = 1, 0x14A, 116
+EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
+BTN_TOUCH, KEY_POWER, KEY_SHOT = 0x14A, 116, 0x27A
+ABS_SLOT, ABS_X, ABS_Y, ABS_ID = 0x2F, 0x35, 0x36, 0x39
+CHORD = 250  # ms that the power button waits for volume down
+FINGERS, FAR, SOON = 3, 0.12, 1.5  # part of the screen to cover, and seconds for it
+# where "down the screen" points on the panel, by the transform of the output
+DOWN = {0: (0, 1), 1: (1, 0), 2: (0, -1), 3: (-1, 0)}
 DISPLAY = ("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig")
 SESSION = ("org.gnome.SessionManager", "/org/gnome/SessionManager")
 INHIBIT_IDLE = 8
 EXTERNAL_BUSES = ("0003", "0005")  # USB, Bluetooth
+
+
+class Swipe:
+    """Three fingers that move together. feed() gives their common way across the panel."""
+
+    def __init__(self, fd):
+        self.size = [max(1, struct.unpack("6i", fcntl.ioctl(fd, 0x80184540 + axis, bytes(24)))[2])
+                     for axis in (ABS_X, ABS_Y)]
+        self.slot, self.now, self.start, self.since, self.over = 0, {}, None, 0, False
+
+    def feed(self, kind, code, value):
+        if kind == EV_ABS:
+            if code == ABS_SLOT:
+                self.slot = value
+            elif code == ABS_ID and value < 0:
+                self.now.pop(self.slot, None)
+            elif code == ABS_ID:
+                self.now[self.slot] = [None, None]
+            elif code in (ABS_X, ABS_Y) and self.slot in self.now:
+                self.now[self.slot][code - ABS_X] = value / self.size[code - ABS_X]
+            return None
+        if not self.now:
+            self.over = False
+        if len(self.now) > FINGERS:
+            self.over = True
+        if len(self.now) != FINGERS or self.over or any(None in place for place in self.now.values()):
+            self.start = None
+            return None
+        if self.start is None:
+            self.start, self.since = {slot: tuple(place) for slot, place in self.now.items()}, time.monotonic()
+            return None
+        if time.monotonic() - self.since > SOON:
+            self.over = True
+            return None
+        ways = [(place[0] - self.start[slot][0], place[1] - self.start[slot][1])
+                for slot, place in self.now.items()]
+        for axis in (0, 1):
+            for sign in (1, -1):
+                if all(way[axis] * sign > FAR and abs(way[1 - axis]) < way[axis] * sign * 0.6 for way in ways):
+                    self.over = True
+                    return (0, sign) if axis else (sign, 0)
+        return None
 
 
 class Screen:
@@ -35,6 +89,13 @@ class Screen:
         self.pressed = 0.0
         self.active = time.monotonic()
         self.touch = []
+        self.swipe = {}
+        self.keys = None       # latte-keys, when it runs
+        self.blanking = 0      # the power button waits for volume down
+        self.woken = 0.0
+        self.shooting = False
+        self.shots = Gio.Settings.new("cc.latte.shots")
+        open(shots.SHOWN, "w").close()  # numbers of notifications start anew with the shell
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         self.session = Gio.Settings.new("org.gnome.desktop.session")
         for path in glob.glob("/sys/class/input/event*/device/name"):
@@ -45,9 +106,16 @@ class Screen:
             fd = os.open("/dev/input/" + path.split("/")[4], os.O_RDONLY | os.O_NONBLOCK)
             if touch:
                 self.touch.append(fd)
+                try:
+                    self.swipe[fd] = Swipe(fd)
+                except OSError:  # the parts of the panel that are not the touch surface
+                    pass
             GLib.unix_fd_add_full(GLib.PRIORITY_HIGH, fd, GLib.IOCondition.IN, self.event)
         self.bus.signal_subscribe(DISPLAY[0], "org.freedesktop.DBus.Properties", "PropertiesChanged",
                                   DISPLAY[1], None, 0, self.changed)
+        self.bus.signal_subscribe(shots.NOTIFY[0], shots.NOTIFY[2], "ActionInvoked", shots.NOTIFY[1], None, 0,
+                                  self.tapped)
+        self.find_keys()
         mode = self.call(*DISPLAY, "org.freedesktop.DBus.Properties", "Get",
                          GLib.Variant("(ss)", (DISPLAY[0], "PowerSaveMode")))
         self.apply(mode[0] if mode else 0)
@@ -94,18 +162,86 @@ class Screen:
             except OSError:
                 pass
 
+    def find_keys(self):
+        """latte-keys may start later than the session, or again."""
+        for path in glob.glob("/sys/class/input/event*/device/name") if self.keys is None else ():
+            try:
+                if open(path).read().strip() == OUR_KEYS:
+                    self.keys = os.open("/dev/input/" + path.split("/")[4], os.O_RDONLY | os.O_NONBLOCK)
+                    GLib.unix_fd_add_full(GLib.PRIORITY_HIGH, self.keys, GLib.IOCondition.IN, self.event)
+            except OSError as error:
+                print("keys:", error, flush=True)
+
+    def power(self):
+        if self.dark:
+            self.woken = time.monotonic()
+            self.set_mode(0)
+        elif self.keys is not None and self.shots.get_boolean("keys"):
+            self.blanking = self.blanking or GLib.timeout_add(CHORD, self.blank)
+        else:
+            self.set_mode(3)
+
+    def blank(self):
+        self.blanking = 0
+        self.set_mode(3)
+        return False
+
+    def chord(self):
+        if not self.shots.get_boolean("keys"):
+            return
+        if self.blanking:
+            GLib.source_remove(self.blanking)
+            self.blanking = 0
+        self.pressed = time.monotonic()  # the power button may be read after this
+        if not self.dark and time.monotonic() - self.woken > 1:
+            self.shoot()
+
+    def swiped(self, way):
+        if self.dark or self.wake or not self.shots.get_boolean("fingers"):
+            return
+        state = self.call(*DISPLAY, DISPLAY[0], "GetCurrentState", None)
+        turn = next((one[3] for one in state[2] if any(m[0].startswith("DSI") for m in one[5])), 0) if state else 0
+        if DOWN[turn % 4] == way:
+            self.shoot()
+
+    def shoot(self):
+        if self.shooting:
+            return
+        self.shooting = True
+
+        def done(path):
+            self.shooting = False
+            Gio.Subprocess.new(["/usr/local/bin/latte-shot", path or ""], Gio.SubprocessFlags.STDOUT_SILENCE)
+
+        shots.capture(self.bus, self.shots, done)
+
+    def tapped(self, _bus, _sender, _path, _iface, _signal, args):
+        path = shots.path_of(args.unpack()[0])
+        if path:
+            Gio.Subprocess.new(["/usr/local/bin/latte-viewer", path], Gio.SubprocessFlags.NONE)
+
     def event(self, fd, _condition):
         try:
             data = os.read(fd, EVENT.size * 64)
         except BlockingIOError:
             return True
+        except OSError:  # latte-keys has stopped
+            os.close(fd)
+            if fd == self.keys:
+                self.keys = None
+            return False
         self.active = time.monotonic()
         for _s, _us, kind, code, value in EVENT.iter_unpack(data):
             if kind != EV_KEY:
+                way = self.swipe[fd].feed(kind, code, value) if fd in self.swipe else None
+                if way:
+                    self.swiped(way)
                 continue
+            if code == KEY_SHOT and value == 1:
+                self.chord()
             if code == KEY_POWER and value == 1 and time.monotonic() - self.pressed > 0.4:
                 self.pressed = time.monotonic()
-                self.set_mode(0 if self.dark else 3)
+                self.power()
             elif code == BTN_TOUCH and value == 1 and self.dark:
                 self.wake = True  # keep this tap to ourselves until the finger is lifted
                 self.set_mode(0)
@@ -116,6 +252,7 @@ class Screen:
         return True
 
     def idle(self):
+        self.find_keys()
         delay = self.session.get_uint("idle-delay")
         if self.dark or not delay or time.monotonic() - self.active < delay:
             return True

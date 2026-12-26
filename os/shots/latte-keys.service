@@ -1,0 +1,16 @@
+[Unit]
+Description=Mi Pad 2 volume keys and the screenshot chord
+
+[Service]
+ExecStartPre=/sbin/modprobe uinput
+ExecStart=/usr/local/bin/latte-keys
+Restart=on-failure
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

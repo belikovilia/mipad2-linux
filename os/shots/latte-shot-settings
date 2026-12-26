@@ -1,0 +1,105 @@
+#!/usr/bin/python3 -I
+"""Settings of the screenshots, and a button that takes one after three seconds."""
+import os
+import sys
+
+sys.path.insert(0, "/usr/local/lib/latte")
+import gi
+
+gi.require_version("Adw", "1")
+gi.require_version("Gtk", "4.0")
+from gi.repository import Adw, Gio, GLib, Gtk
+
+import latte_shots as shots
+
+FORMATS = (("PNG, без потерь", "png"), ("JPEG, меньше места", "jpg"))
+WAIT = 3
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="cc.latte.Shots")
+
+    def switch(self, title, subtitle, key):
+        row = Adw.SwitchRow(title=title, subtitle=subtitle)
+        self.keys.bind(key, row, "active", Gio.SettingsBindFlags.DEFAULT)
+        return row
+
+    def format(self):
+        row = Adw.ComboRow(title="Формат", model=Gtk.StringList.new([name for name, _ in FORMATS]))
+        row.set_selected([kind for _, kind in FORMATS].index(self.keys.get_string("format")))
+        row.connect("notify::selected", lambda r, _p: self.keys.set_string("format", FORMATS[r.get_selected()][1]))
+        return row
+
+    def folder(self):
+        row = Adw.ActionRow(title="Папка", activatable=True)
+        row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+
+        def show(*_):
+            row.set_subtitle(GLib.markup_escape_text(shots.folder(self.keys).replace(GLib.get_home_dir(), "~", 1)))
+
+        def chosen(dialog, result):
+            try:
+                path = dialog.select_folder_finish(result).get_path()
+            except GLib.Error:  # closed without a choice
+                return
+            if os.access(path, os.W_OK):
+                self.keys.set_string("folder", path)
+            else:
+                self.toasts.add_toast(Adw.Toast(title="В эту папку нельзя записывать"))
+
+        def choose(_row):
+            dialog, now = Gtk.FileDialog(title="Папка для скриншотов"), shots.folder(self.keys)
+            if os.path.isdir(now):
+                dialog.set_initial_folder(Gio.File.new_for_path(now))
+            dialog.select_folder(self.get_active_window(), None, chosen)
+
+        row.connect("activated", choose)
+        self.keys.connect("changed::folder", show)
+        show()
+        return row
+
+    def timer(self):
+        row = Adw.ActionRow(title="Снять через 3 секунды", subtitle="Можно успеть открыть другое окно")
+        button = Gtk.Button(label="Снять", valign=Gtk.Align.CENTER)
+
+        def tick(left):
+            button.set_label(str(left) if left else "Снять")
+            button.set_sensitive(not left)
+            if left:
+                GLib.timeout_add_seconds(1, tick, left - 1)
+            else:
+                Gio.Subprocess.new(["/usr/local/bin/latte-shot"], Gio.SubprocessFlags.STDOUT_SILENCE)
+            return False
+
+        button.connect("clicked", lambda _b: tick(WAIT))
+        row.add_suffix(button)
+        return row
+
+    def do_activate(self):
+        if self.get_active_window():
+            self.get_active_window().present()
+            return
+        self.keys = Gio.Settings.new("cc.latte.shots")
+        page = Adw.PreferencesPage()
+        for title, rows in (
+                ("Как снимать", (
+                    self.switch("Громкость вниз и питание", "Нажмите обе кнопки одновременно", "keys"),
+                    self.switch("Три пальца сверху вниз", "Начинайте ниже верхней панели", "fingers"),
+                    self.timer())),
+                ("После снимка", (
+                    self.switch("Вспышка и звук", None, "flash"),
+                    self.switch("Уведомление", "По нажатию открывается снимок", "notify"))),
+                ("Файлы", (self.format(), self.folder()))):
+            group = Adw.PreferencesGroup(title=title)
+            for row in rows:
+                group.add(row)
+            page.add(group)
+        self.toasts = Adw.ToastOverlay(child=page)
+        view = Adw.ToolbarView(content=self.toasts)
+        view.add_top_bar(Adw.HeaderBar())
+        Adw.ApplicationWindow(application=self, title="Скриншоты", content=view,
+                              default_width=640, default_height=700).present()
+
+
+sys.exit(App().run(sys.argv))
