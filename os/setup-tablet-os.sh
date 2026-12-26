@@ -67,6 +67,12 @@ sudo install -Dm755 "$REPO_ROOT/os/bin/latte-panel-keys" /usr/local/bin/latte-pa
 sudo install -Dm755 "$REPO_ROOT/os/power/monitor.py" /usr/local/bin/latte-battery
 sudo install -Dm755 "$REPO_ROOT/os/power/widget.py" /usr/local/bin/latte-power
 sudo install -Dm755 "$REPO_ROOT/os/usb-gadget/latte-usb" /usr/local/sbin/latte-usb
+sudo install -Dm644 "$REPO_ROOT/os/power/90-latte-watchdog.conf" /etc/systemd/system.conf.d/90-latte-watchdog.conf
+sudo install -Dm644 "$REPO_ROOT/os/power/90-latte-nosleep.conf" /etc/systemd/sleep.conf.d/90-latte-nosleep.conf
+sudo install -Dm644 "$REPO_ROOT/os/power/upower/sysusers-latte-upower.conf" /etc/sysusers.d/latte-upower.conf
+sudo install -Dm644 "$REPO_ROOT/os/power/upower/dbus-latte-upower.conf" /etc/dbus-1/system.d/latte-upower.conf
+sudo install -Dm644 "$REPO_ROOT/os/power/upower/latte-user.conf" /etc/systemd/system/upower.service.d/latte-user.conf
+sudo systemd-sysusers /etc/sysusers.d/latte-upower.conf
 
 sudo install -Dm644 "$REPO_ROOT/os/power/latte-battery.service" /etc/systemd/system/latte-battery.service
 sudo install -Dm644 "$REPO_ROOT/os/usb-gadget/latte-usb.service" /etc/systemd/system/latte-usb.service

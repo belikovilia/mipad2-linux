@@ -1,0 +1,13 @@
+[Unit]
+Description=Mi Pad 2 cameras
+After=display-manager.service
+ConditionPathExists=/lib/firmware/intel/ipu/shisp_2401a0_v21.bin
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/bin/sleep 8
+ExecStart=/usr/local/sbin/latte-camera-load
+
+[Install]
+WantedBy=graphical.target

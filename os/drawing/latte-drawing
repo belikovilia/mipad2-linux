@@ -1,0 +1,432 @@
+#!/usr/bin/python3
+"""GNOME Drawing with ink that keeps up with the finger, and several fingers at once.
+
+The packaged app is left untouched: this starts it with a few methods replaced.
+Stock 1.0.2 strokes the whole line again on every movement, shows the state before
+the latest movement, and sees touches only as a single mouse pointer. Here the pencil
+and the eraser add just the new piece of line, one line per finger; the other tools
+always show the latest position.
+"""
+import gettext
+import locale
+import math
+import os
+import signal
+import sys
+import time
+
+DATA = "/usr/share/drawing"
+LOCALES = "/usr/share/locale"
+VERSION = "1.0.2"
+
+locale.bindtextdomain("drawing", LOCALES)
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+gettext.install("drawing", LOCALES)
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gio, GLib
+
+Gio.Resource.load(os.path.join(DATA, "drawing.gresource"))._register()
+
+import cairo
+from drawing import main
+from drawing.image import DrImage, DrMotionBehavior
+
+
+# A touch is on the glass about this long before its ink can be: the line is drawn ahead by
+# that much, and the guess is replaced as soon as the finger's real position arrives
+LEAD_MS = float(os.environ.get("LATTE_DRAWING_LEAD", "24"))
+# Handing a line to the app copies the whole picture, which takes longer than several frames.
+# Finished lines wait for a pause this long, so the next line starts without a hitch
+PAUSE_MS = 350
+MOST_WAITING = 25
+
+
+def predict(track, lead):
+    """Where the finger will be `lead` ms after the last of its (time, x, y) samples."""
+    last = track[-1]
+    recent = [p for p in track if last[0] - p[0] <= 36]
+    if lead <= 0 or len(recent) < 3 or last[0] - recent[0][0] < 12:
+        return None
+    # Speed of the older and the newer half; their difference tells how the line bends
+    middle = recent[len(recent) // 2]
+    if middle[0] == recent[0][0] or middle[0] == last[0]:
+        return None
+    old = [(b - a) / (middle[0] - recent[0][0]) for a, b in zip(recent[0][1:], middle[1:])]
+    new = [(b - a) / (last[0] - middle[0]) for a, b in zip(middle[1:], last[1:])]
+    speeds = math.hypot(*old) * math.hypot(*new)
+    if speeds == 0:
+        return None
+    straight = (old[0] * new[0] + old[1] * new[1]) / speeds
+    if straight < 0.5:  # a sharp turn: no guess is better than a wrong one
+        return None
+    span = (last[0] - recent[0][0]) / 2
+    ahead = [n * lead + (n - o) / span * (lead * lead + lead * span / 2) / 2 for o, n in zip(old, new)]
+    # Never further than the finger would go at its present speed
+    reach, limit = math.hypot(*ahead), math.hypot(*new) * lead
+    scale = min(1, limit / reach) if reach else 0
+    return last[1] + ahead[0] * scale, last[2] + ahead[1] * scale
+
+
+class Stroke:
+    """The line one finger is drawing."""
+
+    def __init__(self, image, tool, event):
+        self.tool = tool
+        self.done = False
+        x, y = image.get_event_coords(event)
+        # The tool reads its colours, width and options when a line starts
+        tool.on_press_on_area(event_as_click(event), image.surface, x, y)
+        self.width = tool.tool_width
+        self.antialias = tool._use_antialias
+        self.cap, self.join = tool._cap_id, tool._join_id
+        if tool.id == "eraser":
+            self.rgba, self.operator = tool._rgba, cairo.Operator.SOURCE
+            self.cap, self.join = cairo.LineCap.ROUND, cairo.LineJoin.ROUND
+        else:
+            self.rgba, self.operator = tool.main_color, cairo.Operator.OVER
+            self.outline_rgba = tool.secondary_color
+            self.operator = tool._operator
+            self.outline, self.dashes = tool._use_outline, tool._dashes_type
+        # New pieces can simply be added only to a plain opaque line
+        self.plain = tool.id == "eraser" or (
+            self.operator == cairo.Operator.OVER and self.rgba[3] >= 0.999
+            and self.dashes == "none" and not self.outline and self.cap == cairo.LineCap.ROUND)
+        self.points = [(x, y)]
+        self.track = [(event.time, x, y)]
+        self.guess = None
+        self.guesses = self.plain and tool.id == "pencil"
+
+    def look_ahead(self, image, event=None):
+        """Move the guessed end of the line; without an event, take it away."""
+        before, self.guess = self.guess, None
+        if event is not None and self.guesses:
+            self.track = self.track[-11:] + [(event.time, *self.points[-1])]
+            self.guess = predict(self.track, LEAD_MS)
+        for end in (before, self.guess):
+            if end:
+                # The old guess started one or more points back
+                self.repaint(image, [end] + self.points[-3:])
+
+    def draw_guess(self, image, context):
+        if not self.guess or self.done:
+            return
+        context.save()
+        context.scale(image.zoom_level, image.zoom_level)
+        context.translate(-image.scroll_x, -image.scroll_y)
+        context.set_source_rgba(*self.rgba)
+        context.set_antialias(cairo.Antialias.DEFAULT if self.antialias else cairo.Antialias.NONE)
+        context.set_line_width(self.width)
+        context.set_line_cap(cairo.LineCap.ROUND)
+        context.move_to(*self.points[-1])
+        context.line_to(*self.guess)
+        context.stroke()
+        context.restore()
+
+    def trace(self, context):
+        """Draw the whole line the way the pencil does."""
+        context.set_operator(self.operator)
+        context.set_antialias(cairo.Antialias.DEFAULT if self.antialias else cairo.Antialias.NONE)
+        if self.tool.id == "eraser":
+            context.set_line_cap(self.cap)
+        else:
+            self.tool.set_dashes_and_cap(context, self.width, self.dashes, self.cap)
+        context.set_line_join(self.join)
+        context.new_path()
+        context.move_to(*self.points[0])
+        for point in self.points[1:] or self.points:
+            context.line_to(*point)
+        if self.tool.id != "eraser" and self.outline:
+            context.set_source_rgba(*self.outline_rgba)
+            context.set_line_width(self.width * 1.2 + 2)
+            context.stroke_preserve()
+        context.set_source_rgba(*self.rgba)
+        context.set_line_width(self.width)
+        context.stroke()
+
+    def ink(self, image, first):
+        """Draw the points from index `first` on, and repaint only that area."""
+        points = self.points[first:]
+        margin = self.width + 3
+        context = cairo.Context(image.surface)
+        if self.plain:
+            context.set_operator(self.operator)
+            context.set_source_rgba(*self.rgba)
+            context.set_antialias(cairo.Antialias.DEFAULT if self.antialias else cairo.Antialias.NONE)
+            context.set_line_width(self.width)
+            context.set_line_cap(cairo.LineCap.ROUND)
+            context.set_line_join(cairo.LineJoin.ROUND)
+            context.move_to(*points[0])
+            for point in points[1:] or points:
+                context.line_to(*point)
+            context.stroke()
+        else:
+            # Dashes, outlines and transparency depend on the whole line: put back the picture
+            # under the new piece, then draw every line again, limited to that spot
+            x0 = math.floor(min(p[0] for p in points) - margin)
+            y0 = math.floor(min(p[1] for p in points) - margin)
+            x1 = math.ceil(max(p[0] for p in points) + margin)
+            y1 = math.ceil(max(p[1] for p in points) + margin)
+            context.rectangle(x0, y0, x1 - x0, y1 - y0)
+            context.clip()
+            context.save()
+            context.set_operator(cairo.Operator.SOURCE)
+            context.set_source_surface(image._under_strokes)
+            context.paint()
+            context.restore()
+            for stroke in image._strokes.values():
+                if stroke.points:
+                    context.save()
+                    stroke.trace(context)
+                    context.restore()
+        self.repaint(image, points)
+
+    def repaint(self, image, points):
+        margin = self.width + 3
+        left = (min(p[0] for p in points) - margin - image.scroll_x) * image.zoom_level
+        top = (min(p[1] for p in points) - margin - image.scroll_y) * image.zoom_level
+        right = (max(p[0] for p in points) + margin - image.scroll_x) * image.zoom_level
+        bottom = (max(p[1] for p in points) + margin - image.scroll_y) * image.zoom_level
+        image._drawing_area.queue_draw_area(math.floor(left) - 1, math.floor(top) - 1,
+                                            math.ceil(right - left) + 3, math.ceil(bottom - top) + 3)
+
+    def commit(self, image):
+        """Hand the finished line to the app, so undo and saving work as usual."""
+        tool = self.tool
+        points = self.points
+        if len(points) == 1:  # a tap leaves a dot
+            points = [points[0], (points[0][0] + 0.2, points[0][1] + 0.2)]
+        context = cairo.Context(image.surface)
+        context.move_to(*points[0])
+        for point in points[1:]:
+            context.line_to(*point)
+        tool._path = context.copy_path()
+        tool.tool_width, tool._use_antialias = self.width, self.antialias
+        tool._cap_id, tool._join_id = self.cap, self.join
+        if tool.id == "eraser":
+            tool._rgba = self.rgba
+            operation = tool.build_operation(False)
+        else:
+            tool.main_color, tool.secondary_color = self.rgba, self.outline_rgba
+            tool._operator, tool._dashes_type = self.operator, self.dashes
+            tool._use_outline = self.outline
+            operation = tool.build_operation()
+        tool.apply_operation(operation)
+        tool._path = None
+
+
+class event_as_click:
+    """What the tools read from a mouse press, taken from a touch."""
+
+    def __init__(self, event):
+        self.button, self.state = 1, Gdk.ModifierType(0)
+        self.x, self.y, self.time = event.x, event.y, event.time
+
+
+def draws_directly(image, tool):
+    """True for the tools that draw a line per finger: the pencil and the round eraser."""
+    if image.selection.is_active:
+        return False
+    tool.get_editing_tips()  # refreshes the options the tool keeps
+    if tool.id == "eraser":
+        return tool._eraser_shape == "pencil"
+    return tool.id == "pencil"
+
+
+def on_touch(self, area, event):
+    strokes = self.__dict__.setdefault("_strokes", {})
+    finger = sequence_id(event.get_event_sequence())
+    kind = event.type
+    if kind == Gdk.EventType.TOUCH_BEGIN:
+        tool = self.active_tool()
+        if self._is_pressed and not strokes:
+            return False  # a tool that works with one pointer is busy
+        if not strokes and not draws_directly(self, tool):
+            store_lines(self)
+            return False  # GTK turns this touch into a mouse press
+        if strokes:
+            tool = next(iter(strokes.values())).tool
+        stop_timer(self, "_store_timer")
+        stroke = Stroke(self, tool, event)
+        if not strokes and not stroke.plain:
+            # These lines are drawn over a copy of the picture as it was before them
+            store_lines(self)
+            stroke = Stroke(self, tool, event)
+            self._under_strokes = Gdk.cairo_surface_create_from_pixbuf(self.main_pixbuf, 1, None)
+        self._is_pressed = True
+        strokes[finger] = stroke
+        stroke.ink(self, 0)
+        return True
+    stroke = strokes.get(finger)
+    if stroke is None:
+        return bool(strokes)
+    if kind == Gdk.EventType.TOUCH_UPDATE:
+        point = self.get_event_coords(event)
+        if point != stroke.points[-1]:
+            stroke.points.append(point)
+            stroke.ink(self, len(stroke.points) - 2)
+            stroke.look_ahead(self, event)
+            settle_later(self)
+        return True
+    # Lifted, or taken over by a system gesture: such a line is dropped
+    stroke.look_ahead(self)
+    stroke.done = True
+    if kind == Gdk.EventType.TOUCH_CANCEL:
+        stroke.points = []
+    else:
+        point = self.get_event_coords(event)
+        if point != stroke.points[-1]:
+            stroke.points.append(point)
+            stroke.ink(self, len(stroke.points) - 2)
+    if all(s.done for s in strokes.values()):
+        waiting = self.__dict__.setdefault("_waiting", [])
+        waiting.extend(strokes.values())
+        at_once = len(waiting) >= MOST_WAITING or not all(s.plain and s.points for s in waiting)
+        strokes.clear()
+        self._is_pressed = False
+        self._under_strokes = None
+        if at_once:
+            store_lines(self)
+        else:
+            self._store_timer = GLib.timeout_add(PAUSE_MS, store_later, self)
+    return True
+
+
+def stop_timer(self, name):
+    timer = self.__dict__.pop(name, None)
+    if timer:
+        GLib.source_remove(timer)
+
+
+def store_later(self):
+    self._store_timer = None
+    store_lines(self)
+    return False
+
+
+def store_lines(self):
+    """Hand the finished lines to the app. Anything that reads the picture or its history comes here first."""
+    if not self.__dict__.get("_waiting") or self.__dict__.get("_strokes"):
+        return
+    stop_timer(self, "_store_timer")
+    lines, self._waiting = self._waiting, []
+    # The tools work on the image in front, which may be another one by now
+    self.window.get_active_image = lambda: self
+    # Copy the picture once for all the lines, not back and forth for each of them
+    self.use_stable_pixbuf()
+    self.use_stable_pixbuf = self.set_surface_as_stable_pixbuf = lambda: None
+    try:
+        for line in lines:
+            if line.points:
+                line.commit(self)
+    finally:
+        del self.window.get_active_image, self.use_stable_pixbuf, self.set_surface_as_stable_pixbuf
+    self.set_surface_as_stable_pixbuf()
+    self.update()
+    self.window.update_picture_title()
+    self.window.set_window_subtitles()
+
+
+def get_main_pixbuf(self):
+    store_lines(self)
+    return self.__dict__.get("_main_pixbuf")
+
+
+def set_main_pixbuf(self, pixbuf):
+    self.__dict__["_main_pixbuf"] = pixbuf
+
+
+def stored_first(name):
+    original = getattr(DrImage, name)
+
+    def method(self, *args, **kwargs):
+        store_lines(self)
+        return original(self, *args, **kwargs)
+
+    setattr(DrImage, name, method)
+
+
+def settle_later(self):
+    """A finger at rest sends nothing, so the guesses have to be taken back by a timer."""
+    stop_timer(self, "_settle_timer")
+
+    def settle():
+        self._settle_timer = None
+        for stroke in self._strokes.values():
+            stroke.look_ahead(self)
+        return False
+
+    self._settle_timer = GLib.timeout_add(40, settle)
+
+
+def on_draw(self, area, context, original=DrImage.on_draw):
+    context.save()
+    result = original(self, area, context)
+    context.restore()
+    for stroke in self.__dict__.get("_strokes", {}).values():
+        stroke.draw_guess(self, context)
+    return result
+
+
+def sequence_id(sequence):
+    # GDK hands out a new wrapper per event, but its text ends in the same address all along
+    return str(sequence).rsplit("(", 1)[-1]
+
+
+def init_drawing_area(self, original=DrImage._init_drawing_area):
+    original(self)
+    self._drawing_area.add_events(Gdk.EventMask.TOUCH_MASK)
+    self._drawing_area.connect("touch-event", self._on_touch)
+
+
+def on_motion(self, area, event, original=DrImage.on_motion_on_area):
+    if self.motion_behavior != DrMotionBehavior.DRAW:
+        return original(self, area, event)
+    # Every movement reaches the tool; the picture is redrawn as often as the tool can manage
+    x, y = self.get_event_coords(event)
+    if self._rendering_is_locked:
+        self.active_tool().on_motion_on_area(event, self.surface, x, y, False)
+        self._late_motion = (event.copy(), x, y)
+        return None
+    render_motion(self, event, x, y)
+    return None
+
+
+def render_motion(self, event, x, y):
+    self._late_motion = None
+    self._rendering_is_locked = True
+    start = time.monotonic()
+    self.active_tool().on_motion_on_area(event, self.surface, x, y, True)
+    self.update()
+    cost = (time.monotonic() - start) * 1000
+    GLib.timeout_add(int(max(12, min(100, cost))), self._async_unlock, {})
+
+
+def async_unlock(self, _params=None):
+    self._rendering_is_locked = False
+    late = getattr(self, "_late_motion", None)
+    if late and self.motion_behavior == DrMotionBehavior.DRAW:
+        render_motion(self, *late)
+    return False
+
+
+def install():
+    DrImage._init_drawing_area = init_drawing_area
+    DrImage._on_touch = on_touch
+    DrImage.on_draw = on_draw
+    DrImage.on_motion_on_area = on_motion
+    DrImage._async_unlock = async_unlock
+    DrImage.main_pixbuf = property(get_main_pixbuf, set_main_pixbuf)
+    # The size is asked for all the time and does not depend on the lines
+    DrImage.get_pixbuf_width = lambda self: self._main_pixbuf.get_width()
+    DrImage.get_pixbuf_height = lambda self: self._main_pixbuf.get_height()
+    for name in ("try_undo", "try_redo", "is_saved", "on_press_on_area"):
+        stored_first(name)
+
+
+if __name__ == "__main__":
+    install()
+    sys.exit(main.main(VERSION))

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Loads the camera drivers after the desktop is up. If the tablet hangs or restarts while
+# they load, the mark below stays behind and the next starts leave them out.
+mark=/var/lib/latte/camera-loading
+mkdir -p "${mark%/*}"
+if [ -e "$mark" ]; then
+    echo "The last attempt did not finish: cameras stay off. Remove $mark to try again."
+    exit 0
+fi
+touch "$mark"
+sync
+modprobe latte_isp
+result=$?
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ -e /dev/video0 ] && break
+    sleep 1
+done
+rm -f "$mark"
+exit $result
