@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Sensors
+Name[ru]=Датчики
+Comment=Temperatures, battery, charging, light and motion
+Comment[ru]=Температуры, батарея, зарядка, свет и движение
+Exec=/usr/local/bin/latte-sensors
+Icon=utilities-system-monitor
+Categories=System;Monitor;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

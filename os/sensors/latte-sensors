@@ -1,0 +1,337 @@
+#!/usr/bin/python3 -I
+"""All sensors of the Xiaomi Mi Pad 2 on one screen. Reads sysfs only while its window is drawn."""
+import os
+import sys
+import threading
+from pathlib import Path
+
+PERIOD_MS = 2000
+NO_DATA = "нет данных"
+THERMAL = Path("/sys/class/thermal")
+POWER = Path("/sys/class/power_supply")
+IIO = Path("/sys/bus/iio/devices")
+CPU = Path("/sys/devices/system/cpu")
+GPU = Path("/sys/class/drm/card0")
+
+STATUS = {"Charging": "заряжается", "Discharging": "разряжается", "Not charging": "не заряжается",
+          "Full": "заряжен"}
+CHARGE = {"Fast": "быстрая", "Trickle": "малым током", "Standard": "обычная", "None": "не идёт", "N/A": "не идёт"}
+HEALTH = {"Good": "в норме", "Dead": "изношена", "Overheat": "перегрев", "Cold": "слишком холодно",
+          "Over voltage": "высокое напряжение", "Safety timer expire": "вышло время зарядки",
+          "Unspecified failure": "неисправность"}
+
+
+# --- reading: every function returns text, or None when there is nothing trustworthy to show
+
+def read(path):
+    try:
+        return Path(path).read_text().strip() or None
+    except (OSError, ValueError):
+        return None
+
+
+def number(path):
+    try:
+        return float(read(path))
+    except (TypeError, ValueError):
+        return None
+
+
+def fmt(value, unit, digits=0):
+    if value is None:
+        return None
+    text = f"{value:.{digits}f}"
+    if float(text) == 0:
+        text = text.lstrip("-")
+    return text.replace(".", ",").replace("-", "−") + f"\u00a0{unit}"
+
+
+def scaled(path, factor, unit, digits=0):
+    value = number(path)
+    return None if value is None else fmt(value * factor, unit, digits)
+
+
+def degrees(path, factor=0.001):
+    """0 and -273.15 are what a dead sensor reports here, not a temperature."""
+    value = number(path)
+    if value is None or value == 0 or not -40 <= value * factor <= 150:
+        return None
+    return fmt(value * factor, "°C", 1 if factor == 0.1 else 0)
+
+
+def word(path, words):
+    value = read(path)
+    return words.get(value, value)
+
+
+def named(root, pattern, attr):
+    """{name: directory}. The numbers change from boot to boot, the names do not."""
+    return {name: path for path in sorted(root.glob(pattern)) if (name := read(path / attr))}
+
+
+class Sensors:
+    def __init__(self):
+        self.zones = named(THERMAL, "thermal_zone*", "type")
+        self.iio = named(IIO, "iio:device*", "name")
+        hwmon = named(Path("/sys/class/hwmon"), "hwmon*", "name")
+        self.cores = {read(label): Path(str(label).replace("_label", "_input"))
+                      for label in hwmon.get("coretemp", Path("/nonexistent")).glob("temp*_label")}
+        self.gauge = next(iter(sorted(POWER.glob("bq27520*"))), POWER / "bq27520-0")
+        self.charger = next(iter(sorted(POWER.glob("bq25890*"))), POWER / "bq25890-charger-0")
+        self.scales = {(name, channel): number(path / f"in_{channel}_scale")
+                       for name, path in self.iio.items()
+                       for channel in ("accel", "anglvel", "incli", "magn", "rot", "illuminance")}
+        self.lid = next(iter(sorted(Path("/proc/acpi/button/lid").glob("*/state"))), None)
+
+    def zone(self, name):
+        return degrees(self.zones[name] / "temp") if name in self.zones else None
+
+    def core(self, n):
+        parts = (degrees(self.cores.get(f"Core {n}", "/nonexistent")),
+                 scaled(CPU / f"cpu{n}/cpufreq/scaling_cur_freq", 1e-6, "ГГц", 2))
+        return " · ".join(p for p in parts if p) or None
+
+    def axes(self, device, channel, factor, unit, digits):
+        base = self.iio.get(device)
+        if base is None:
+            return None
+        scale = self.scales[device, channel]
+        raw = [number(base / f"in_{channel}_{axis}_raw") for axis in "xyz"]
+        if scale is None or None in raw:
+            return None
+        return "  ".join(fmt(v * scale * factor, "", digits).strip() for v in raw) + f"\u00a0{unit}"
+
+    def light(self):
+        base = self.iio.get("als")
+        if base is None:
+            return None
+        raw, scale = number(base / "in_illuminance_raw"), self.scales["als", "illuminance"]
+        return None if raw is None or scale is None else fmt(raw * scale, "лк", 1 if raw * scale < 100 else 0)
+
+    def heading(self):
+        value = number(self.iio.get("magn_3d", Path("/nonexistent")) / "in_rot_from_north_magnetic_tilt_comp_raw")
+        return fmt(value, "°") if value is not None and 0 <= value <= 360 else None
+
+    def quaternion(self):
+        base = self.iio.get("dev_rotation", Path("/nonexistent"))
+        text, scale = read(base / "in_rot_quaternion_raw"), self.scales.get(("dev_rotation", "rot"))
+        try:
+            return "  ".join(fmt(int(v) * scale, "", 2).strip() for v in text.split())
+        except (AttributeError, TypeError, ValueError):
+            return None
+
+    def lid_state(self):
+        text = read(self.lid) if self.lid else None
+        return {"open": "открыта", "closed": "закрыта"}.get(text.split()[-1]) if text else None
+
+    def groups(self):
+        """[(card title, [(name, technical name, reader)])]"""
+        g, c = self.gauge, self.charger
+        known = {"acpitz", "INT3400 Thermal", "STR0", "STR2", "PNIT", "soc_dts0", "soc_dts1", g.name, c.name}
+        extra = [("Назначение неизвестно", name, lambda name=name: self.zone(name))
+                 for name in self.zones if name not in known]
+        return [
+            ("Процессор и графика", [
+                *((f"Ядро {n + 1}", f"coretemp Core {n} · cpu{n}", lambda n=n: self.core(n)) for n in range(4)),
+                ("Процессор в целом", "PNIT", lambda: self.zone("PNIT")),
+                ("Кристалл, датчик 1", "soc_dts0", lambda: self.zone("soc_dts0")),
+                ("Кристалл, датчик 2", "soc_dts1", lambda: self.zone("soc_dts1")),
+                ("Частота графики", "i915 gt_act_freq_mhz",
+                 lambda: scaled(GPU / "gt_act_freq_mhz", 1, "МГц")),
+            ]),
+            ("Корпус и плата", [
+                ("Горячая точка корпуса", "STR0", lambda: self.zone("STR0")),
+                ("Между зарядкой и экраном", "STR2", lambda: self.zone("STR2")),
+                ("Назначение неизвестно", "acpitz", lambda: self.zone("acpitz")),
+                # the driver returns a constant 20 °C, there is no sensor behind it
+                ("Заглушка, не датчик", "INT3400 Thermal", lambda: None),
+                *extra,
+            ]),
+            ("Свет и крышка", [
+                ("Освещённость", "als", self.light),
+                ("Крышка чехла", "ACPI PNP0C0D", self.lid_state),
+            ]),
+            ("Аккумулятор", [
+                ("Заряд", "bq27520 capacity", lambda: scaled(g / "capacity", 1, "%")),
+                ("Состояние", "bq27520 status", lambda: word(g / "status", STATUS)),
+                ("Напряжение", "bq27520 voltage_now", lambda: scaled(g / "voltage_now", 1e-6, "В", 2)),
+                ("Ток (− разряд)", "bq27520 current_now", lambda: scaled(g / "current_now", 1e-3, "мА")),
+                ("Температура", "bq27520 temp", lambda: degrees(g / "temp", 0.1)),
+                ("Полная ёмкость, оценка", "bq27520 charge_full", lambda: scaled(g / "charge_full", 1e-3, "мА·ч")),
+                ("Ёмкость по паспорту", "bq27520 charge_full_design",
+                 lambda: scaled(g / "charge_full_design", 1e-3, "мА·ч")),
+                ("Циклы зарядки", "bq27520 cycle_count", lambda: read(g / "cycle_count")),
+                ("Оценка батареи", "bq27520 health", lambda: word(g / "health", HEALTH)),
+            ]),
+            ("Зарядка", [
+                ("Кабель питания", "bq25890 online",
+                 lambda: {"1": "подключён", "0": "отключён"}.get(read(c / "online"))),
+                ("Режим", "bq25890 charge_type", lambda: word(c / "charge_type", CHARGE)),
+                ("Напряжение батареи", "bq25890 voltage_now", lambda: scaled(c / "voltage_now", 1e-6, "В", 2)),
+                ("Лимит входного тока", "bq25890 input_current_limit",
+                 lambda: scaled(c / "input_current_limit", 1e-3, "мА")),
+                ("Лимит тока зарядки", "bq25890 constant_charge_current",
+                 lambda: scaled(c / "constant_charge_current", 1e-3, "мА")),
+                ("Температура", "bq25890 temp", lambda: degrees(c / "temp", 0.1)),
+                ("Состояние", "bq25890 health", lambda: word(c / "health", HEALTH)),
+            ]),
+            ("Движение (X  Y  Z)", [
+                ("Ускорение", "accel_3d", lambda: self.axes("accel_3d", "accel", 1, "м/с²", 1)),
+                ("Вращение", "gyro_3d", lambda: self.axes("gyro_3d", "anglvel", 57.29578, "°/с", 1)),
+                ("Наклон", "incli_3d", lambda: self.axes("incli_3d", "incli", 57.29578, "°", 0)),
+                ("Магнитное поле", "magn_3d", lambda: self.axes("magn_3d", "magn", 100, "мкТл", 0)),
+                ("Направление на север", "magn_3d from_north", self.heading),
+                ("Положение", "dev_rotation, кватернион", self.quaternion),
+            ]),
+        ]
+
+
+def dump():
+    for title, rows in Sensors().groups():
+        print(f"\n{title}")
+        for name, tech, reader in rows:
+            print(f"  {name} [{tech}]: {reader() or NO_DATA}")
+
+
+CSS = b"""
+window, .page { background: #101a28; color: #f4f8ff; }
+headerbar { background: #101a28; border: none; box-shadow: none; min-height: 36px; }
+headerbar .title { color: #f4f8ff; }
+.card { background: #182639; border-radius: 12px; padding: 8px 12px; }
+.cardtitle { color: #64e3bd; font-weight: bold; font-size: 15px; padding-bottom: 2px; }
+.name { font-size: 14px; }
+.tech { font-size: 10px; color: #a0b3c9; }
+.value { font-size: 15px; font-weight: bold; }
+.none { color: #a0b3c9; font-weight: normal; }
+"""
+
+
+def main():
+    import gi
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, Gio, GLib, Gtk
+
+    # Importing Gtk drops this from the process environment. Without it a second tap on
+    # the icon cannot raise the window that is already open.
+    if startup_id := os.environ.get("DESKTOP_STARTUP_ID"):
+        os.environ["DESKTOP_STARTUP_ID"] = startup_id
+
+    # portrait: 2 columns, landscape: 3; card numbers from groups(), top to bottom
+    LAYOUTS = {1: [[0, 1, 2, 3, 4, 5]], 2: [[0, 1, 5], [3, 4, 2]], 3: [[0, 2], [3, 1], [4, 5]]}
+
+    def label(text, style, align):
+        # names give way to values on a narrow column
+        widget = Gtk.Label(label=text, xalign=align, ellipsize=(3 if style in ("name", "tech") else 0))
+        widget.get_style_context().add_class(style)
+        return widget
+
+    class Window(Gtk.ApplicationWindow):
+        def __init__(self, app):
+            super().__init__(application=app, title="Датчики", default_width=768, default_height=960)
+            self.set_titlebar(Gtk.HeaderBar(title="Датчики", show_close_button=True))
+            self.groups = Sensors().groups()
+            self.values, self.cards = [], []
+            self.closed = False
+            self.painted_starts_poll = False
+            for title, rows in self.groups:
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+                card.get_style_context().add_class("card")
+                card.add(label(title, "cardtitle", 0))
+                for name, tech, _ in rows:
+                    row = Gtk.Box(spacing=8)
+                    left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+                    left.add(label(name, "name", 0))
+                    left.add(label(tech, "tech", 0))
+                    value = label("…", "value", 1)
+                    self.values.append(value)
+                    row.pack_start(left, True, True, 0)
+                    row.pack_end(value, False, False, 0)
+                    card.add(row)
+                self.cards.append(card)
+            self.columns = 0
+            self.page = Gtk.Box(spacing=8, homogeneous=True, margin=8)
+            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+            scroll.get_style_context().add_class("page")
+            scroll.add(self.page)
+            self.add(scroll)
+            self.arrange(2)
+            self.connect("size-allocate", self.on_size)
+            self.connect("destroy", self.on_destroy)
+            self.connect_after("draw", self.on_painted)
+            self.show_all()
+            self.poll()
+
+        def arrange(self, columns):
+            if columns != self.columns:
+                self.columns = columns
+                for card in self.cards:
+                    if card.get_parent():
+                        card.get_parent().remove(card)
+                for old in self.page.get_children():
+                    old.destroy()
+                for numbers in LAYOUTS[columns]:
+                    column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+                    for n in numbers:
+                        column.add(self.cards[n])
+                    self.page.pack_start(column, True, True, 0)
+                self.page.show_all()
+            return GLib.SOURCE_REMOVE
+
+        def on_size(self, _, box):
+            columns = 3 if box.width >= 960 else 2 if box.width >= 600 else 1
+            if columns != self.columns:
+                GLib.idle_add(self.arrange, columns)
+
+        def on_destroy(self, _):
+            self.closed = True
+
+        def poll(self):
+            if not self.closed:
+                threading.Thread(target=self.work, daemon=True).start()
+            return GLib.SOURCE_REMOVE
+
+        def work(self):
+            # off the main loop: motion sensors need about 0.2 s to wake up
+            GLib.idle_add(self.apply, [reader() for _, rows in self.groups for *_, reader in rows])
+
+        def apply(self, texts):
+            if self.closed:
+                return GLib.SOURCE_REMOVE
+            for widget, text in zip(self.values, texts):
+                shown = text or NO_DATA
+                if widget.get_text() != shown:
+                    widget.set_text(shown)
+                    style = widget.get_style_context()
+                    style.remove_class("none") if text else style.add_class("none")
+            # The next poll is scheduled by the frame that shows this one. The compositor
+            # stops asking a hidden window for frames, and that stops the polling.
+            self.painted_starts_poll = True
+            self.values[0].queue_draw()  # a small area is enough to get a frame
+            return GLib.SOURCE_REMOVE
+
+        def on_painted(self, *_):
+            if self.painted_starts_poll:
+                self.painted_starts_poll = False
+                GLib.timeout_add(PERIOD_MS, self.poll)
+            return False
+
+    def activate(app):
+        window = app.get_active_window()
+        if window is None:
+            provider = Gtk.CssProvider()
+            provider.load_from_data(CSS)
+            Gtk.StyleContext.add_provider_for_screen(
+                Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            window = Window(app)
+        window.present()
+
+    GLib.set_prgname("cc.latte.Sensors")
+    GLib.set_application_name("Датчики")
+    app = Gtk.Application(application_id="cc.latte.Sensors", flags=Gio.ApplicationFlags.FLAGS_NONE)
+    app.connect("activate", activate)
+    return app.run(None)
+
+
+if __name__ == "__main__":
+    sys.exit(dump() if sys.argv[1:] == ["--dump"] else main())
