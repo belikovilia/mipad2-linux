@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Weather comparison
+Name[ru]=Погода: сравнение
+Comment=Forecasts of several services side by side
+Comment[ru]=Прогнозы нескольких источников рядом
+Exec=/usr/local/bin/latte-weather
+Icon=weather-few-clouds
+Categories=Utility;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;
