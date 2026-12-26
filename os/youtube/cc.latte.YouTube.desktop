@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=YouTube
+Comment=Видео на весь экран, без браузера
+Exec=/usr/local/bin/latte-youtube %u
+Icon=cc.latte.YouTube
+Categories=AudioVideo;Video;
+Keywords=ютуб;видео;video;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;
