@@ -22,3 +22,10 @@ DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -b -uc -us
 sudo install -Dm644 os/browser/latte-filters.json /usr/local/share/latte/latte-filters.json
 gsettings set org.gnome.Epiphany content-filters "['https://easylist-downloads.adblockplus.org/easylist_min_content_blocker.json', 'file:///usr/local/share/latte/latte-filters.json']"
 ```
+
+**Видео.** H.264 браузер декодирует видеоблоком сам: поток 1080p60 идёт без пропусков и занимает 61 % одного ядра. Мешают скрипты страниц. Полная страница YouTube начинает видео через 40–45 с и почти не показывает кадров, мобильная — через 15–20 с и даёт около 48 кадров/с в 1080p60. `user-javascript.js` включает мобильную версию штатным параметром самого YouTube, выбранную вручную полную не трогает:
+```bash
+install -m644 os/browser/user-javascript.js ~/.local/share/epiphany/user-javascript.js
+gsettings set org.gnome.Epiphany.web:/org/gnome/epiphany/web/ enable-user-js true
+```
+Известная проблема: при смене качества на ходу картинка на YouTube иногда замирает, а время идёт (4 запуска из 13).
