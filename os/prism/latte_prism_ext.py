@@ -73,7 +73,7 @@ def _window_drag():
     maximized window and touches beside it go through. Here that mode is always
     on, and the panel is moved inside that window.
     """
-    from PyQt6.QtCore import QPoint
+    from PyQt6.QtCore import QPoint, QRect
     from PyQt6.QtWidgets import QPushButton
 
     import ui.dashboard as dashboard
@@ -105,21 +105,37 @@ def _window_drag():
         x, y = saved if isinstance(saved, list) and len(saved) == 2 else (0, area.height())
         return clamp(self, area, x, y)
 
+    # Drawing every tile with its shadow takes far longer than a frame. So a picture of
+    # the panel is moved, and the panel itself waits beyond the edge until the finger lifts.
     def begin(self, global_pos):
-        self._manual_move_offset = global_pos - self.pos()
-        self._wayland_stage.sync_child_region()
+        window = self._wayland_stage
+        start = self._target_pos = self.pos()
+        self._manual_move_offset = global_pos - start
+        window._fade_pixmap, window._fade_pos, window._fade_opacity = self.grab(), start, 1.0
+        window.sync_child_region()
+        self.move(-2 * self.width(), start.y())
+        window.update()
 
     def move_to(self, global_pos):
-        if self._manual_move_offset is not None:
-            self._target_pos = clamp(self, self._wayland_stage.size(), *_xy(global_pos - self._manual_move_offset))
-            self.move(self._target_pos)
+        if self._manual_move_offset is None:
+            return
+        window, old = self._wayland_stage, self._target_pos
+        new = clamp(self, window.size(), *_xy(global_pos - self._manual_move_offset))
+        if new != old:
+            self._target_pos = window._fade_pos = new
+            window.update(QRect(old, self.size()))
+            window.update(QRect(new, self.size()))
 
     def end(self):
         if self._manual_move_offset is None:
             return False
+        window = self._wayland_stage
         self._manual_move_offset = None
-        self._wayland_stage.sync_child_region()
-        self.config.setdefault("appearance", {})[POSITION] = list(_xy(self.pos()))
+        self.move(self._target_pos)
+        window._fade_pixmap = None
+        window.sync_child_region()
+        window.update()
+        self.config.setdefault("appearance", {})[POSITION] = list(_xy(self._target_pos))
         self.save_config_requested.emit()
         return True
 
