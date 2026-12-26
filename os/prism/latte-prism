@@ -22,6 +22,8 @@ done
 # In a Wayland session Prism insists on XWayland, which Phosh stretches twofold.
 export XDG_SESSION_TYPE=x11 QT_QPA_PLATFORM=wayland
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}" QT_SCALE_FACTOR="$((scale / 100)).$(printf %02d $((scale % 100)))"
+# No system keyring; the same setting loads the touch fixes.
 export PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring
+[ ! -f /opt/prism-desktop/usr/bin/_internal/latte_prism_ext.py ] || export PYTHON_KEYRING_BACKEND=latte_prism_ext.Keyring
 exec 9>&-
 exec /opt/prism-desktop/AppRun --show
