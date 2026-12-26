@@ -89,6 +89,7 @@ def activate(app: Gtk.Application) -> None:
 
     w = Gtk.ApplicationWindow(application=app, title="Дом · Home Assistant")
     w.set_default_size(980, 720)
+    w.set_decorated(False)  # no title bar even while another window has the focus
     running = [False]
 
     panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=32)
@@ -105,6 +106,13 @@ def activate(app: Gtk.Application) -> None:
             w.remove(panel)
         running[0] = True
         open_web(w)
+
+    def full_screen(*_):  # Phosh takes it away when another window opens above
+        if running[0]:
+            w.fullscreen()
+        return False
+
+    w.connect("focus-in-event", full_screen)
 
     def check_power():
         try:
@@ -152,7 +160,7 @@ def activate(app: Gtk.Application) -> None:
 
 
 if __name__ == "__main__":
-    GLib.set_prgname("latte-home")  # Wayland app id, matches latte-home.desktop
+    GLib.set_prgname("latte-home")  # Phosh sees the application_id below, hence cc.belikov.home.Latte.desktop
     app = Gtk.Application(application_id="cc.belikov.home.Latte", flags=Gio.ApplicationFlags.FLAGS_NONE)
     app.connect("activate", activate)
     app.run([])

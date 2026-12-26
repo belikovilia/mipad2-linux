@@ -1,0 +1,73 @@
+#!/usr/bin/python3
+"""Size of the Prism Desktop window. Prism has no such setting; it is started again to apply one."""
+import os
+import subprocess
+import time
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk
+
+FILE = Path.home() / ".config" / "latte-prism-scale"
+LOW, HIGH, STEP = 80, 160, 5  # wider than that the settings do not fit the screen
+
+
+def saved():
+    try:
+        return min(max(int(FILE.read_text()), LOW), HIGH)
+    except (OSError, ValueError):
+        return 100
+
+
+def apply(button, scale):
+    FILE.write_text(f"{int(scale.get_value())}\n")
+    button.set_sensitive(False)
+    button.set_label("Prism перезапускается…")
+    subprocess.run(["pkill", "-u", str(os.getuid()), "-f", "^/opt/prism-desktop/AppRun"], check=False)
+
+    def start():
+        running = subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", "^/opt/prism-desktop/AppRun"],
+                                 stdout=subprocess.DEVNULL, check=False).returncode == 0
+        if running and time.monotonic() < deadline:
+            return True
+        subprocess.Popen(["systemd-run", "-q", "--user", "--collect", "-E", "DISPLAY", "-E", "WAYLAND_DISPLAY",
+                          "-E", "XDG_CURRENT_DESKTOP", "/usr/local/bin/latte-prism"])
+        GLib.timeout_add(1500, Gtk.main_quit)
+        return False
+
+    deadline = time.monotonic() + 5
+    GLib.timeout_add(200, start)
+
+
+GLib.set_prgname("latte-prism-scale")
+window = Gtk.Window(title="Размер Prism")
+window.connect("destroy", Gtk.main_quit)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER,
+              margin=24)
+box.set_size_request(480, -1)
+value = Gtk.Label()
+scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, LOW, HIGH, STEP)
+scale.set_draw_value(False)
+scale.connect("value-changed", lambda s: (s.set_value(round(s.get_value() / STEP) * STEP),
+                                          value.set_markup(f"<span size='xx-large'>{int(s.get_value())} %</span>")))
+for mark in (100, 120, 140):
+    scale.add_mark(mark, Gtk.PositionType.BOTTOM, str(mark))
+scale.set_value(saved())
+row = Gtk.Box(spacing=12)
+for text, way in (("−", -STEP), ("+", STEP)):
+    step = Gtk.Button(label=text)
+    step.set_size_request(56, 56)
+    step.connect("clicked", lambda _b, way=way: scale.set_value(scale.get_value() + way))
+    row.pack_start(step, False, False, 0) if way < 0 else row.pack_end(step, False, False, 0)
+row.pack_start(scale, True, True, 0)
+done = Gtk.Button(label="Применить")
+done.get_style_context().add_class("suggested-action")
+done.set_size_request(-1, 52)
+done.connect("clicked", apply, scale)
+for widget in (value, row, done):
+    box.pack_start(widget, False, False, 0)
+window.add(box)
+window.show_all()
+Gtk.main()

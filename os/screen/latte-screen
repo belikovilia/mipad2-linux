@@ -16,6 +16,7 @@ import time
 from gi.repository import Gio, GLib
 
 BL_POWER = "/sys/class/backlight/lcd-backlight/bl_power"
+BUTTONS = "/sys/class/leds/mipad2:white:touch-buttons-backlight/brightness"
 TOUCH = "FTSC1000:00 2808:509C"
 POWER_KEYS = ("gpio-keys", "Power Button", "Intel HID events")
 EVIOCGRAB = 0x40044590
@@ -74,6 +75,11 @@ class Screen:
         dark = mode != 0
         with open(BL_POWER, "w") as f:
             f.write("4" if dark else "0")
+        try:  # the keys under the screen
+            with open(BUTTONS, "w") as f:
+                f.write("0" if dark else "255")
+        except OSError as error:
+            print(error, flush=True)
         if dark != self.dark:
             self.dark = dark
             if dark:
