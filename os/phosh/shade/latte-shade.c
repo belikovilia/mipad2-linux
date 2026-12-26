@@ -24,6 +24,7 @@ struct _LatteShade {
   GtkWidget *screen;   /* weak */
   char      *sensor;   /* directory of the light sensor */
   guint      timer;
+  guint      attaching;
   gboolean   reading;
 };
 G_DEFINE_DYNAMIC_TYPE (LatteShade, latte_shade, GTK_TYPE_BIN)
@@ -163,20 +164,35 @@ start (LatteShade *self)
 }
 
 
-static GtkWidget *
-find_slider (GtkWidget *widget)
+static void
+look_for_icon (GtkWidget *widget, gpointer found)
 {
-  GtkWidget *found = NULL;
+  const char *icon = NULL;
 
-  if (GTK_IS_SCALE (widget) && g_strcmp0 (gtk_buildable_get_name (GTK_BUILDABLE (widget)), "scale_brightness") == 0)
-    return widget;
-  if (GTK_IS_CONTAINER (widget)) {
-    g_autoptr (GList) children = gtk_container_get_children (GTK_CONTAINER (widget));
+  if (GTK_IS_IMAGE (widget) && gtk_image_get_storage_type (GTK_IMAGE (widget)) == GTK_IMAGE_ICON_NAME)
+    gtk_image_get_icon_name (GTK_IMAGE (widget), &icon, NULL);
+  if (g_strcmp0 (icon, "display-brightness-symbolic") == 0)
+    *(gboolean *) found = TRUE;
+}
 
-    for (GList *l = children; l && !found; l = l->next)
-      found = find_slider (l->data);
+
+/* The slider is the one that stands beside the brightness icon */
+static void
+look_for_slider (GtkWidget *widget, gpointer data)
+{
+  GtkWidget **found = data;
+
+  if (*found)
+    return;
+  if (GTK_IS_SCALE (widget)) {
+    gboolean icon = FALSE;
+
+    gtk_container_forall (GTK_CONTAINER (gtk_widget_get_parent (widget)), look_for_icon, &icon);
+    if (icon)
+      *found = widget;
+  } else if (GTK_IS_CONTAINER (widget)) {
+    gtk_container_forall (GTK_CONTAINER (widget), look_for_slider, found);
   }
-  return found;
 }
 
 
@@ -199,22 +215,26 @@ add_label (GtkBox *box, GtkWidget **place, int width)
 }
 
 
-static void
-on_hierarchy_changed (LatteShade *self)
+static gboolean
+attach (gpointer data)
 {
-  GtkWidget *slider, *box, *tile = gtk_widget_get_parent (GTK_WIDGET (self));
+  LatteShade *self = data;
+  GtkWidget *slider = NULL, *box, *tile = gtk_widget_get_parent (GTK_WIDGET (self));
   int position = 0;
 
+  self->attaching = 0;
   if (GTK_IS_FLOW_BOX_CHILD (tile)) {  /* no empty tile among the buttons */
     gtk_widget_set_no_show_all (tile, TRUE);
     gtk_widget_hide (tile);
   }
   if (self->scale)
-    return;
-  slider = find_slider (gtk_widget_get_toplevel (GTK_WIDGET (self)));
+    return G_SOURCE_REMOVE;
+  look_for_slider (gtk_widget_get_toplevel (GTK_WIDGET (self)), &slider);
   box = slider ? gtk_widget_get_parent (slider) : NULL;
-  if (!GTK_IS_BOX (box))
-    return;
+  if (!GTK_IS_BOX (box)) {
+    g_warning ("latte-shade: the brightness slider is not there");
+    return G_SOURCE_REMOVE;
+  }
   self->scale = slider;
   g_object_add_weak_pointer (G_OBJECT (slider), (gpointer *) &self->scale);
   gtk_container_child_get (GTK_CONTAINER (box), slider, "position", &position, NULL);
@@ -222,8 +242,17 @@ on_hierarchy_changed (LatteShade *self)
   add_label (GTK_BOX (box), &self->screen, 8);
   g_signal_connect_object (slider, "map", G_CALLBACK (start), self, G_CONNECT_SWAPPED);
   g_signal_connect_object (slider, "value-changed", G_CALLBACK (start), self, G_CONNECT_SWAPPED);
-  if (gtk_widget_get_mapped (slider))
-    start (self);
+  start (self);
+  return G_SOURCE_REMOVE;
+}
+
+
+/* The window is still being put together at this moment */
+static void
+on_hierarchy_changed (LatteShade *self)
+{
+  if (!self->attaching)
+    self->attaching = g_idle_add (attach, self);
 }
 
 
@@ -246,6 +275,7 @@ latte_shade_dispose (GObject *object)
   LatteShade *self = LATTE_SHADE (object);
 
   g_clear_handle_id (&self->timer, g_source_remove);
+  g_clear_handle_id (&self->attaching, g_source_remove);
   drop_label (&self->light);
   drop_label (&self->screen);
   if (self->scale)
