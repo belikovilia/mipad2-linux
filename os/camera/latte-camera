@@ -5,6 +5,7 @@ import json
 import math
 import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -16,48 +17,72 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gst", "1.0")
-from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gst, Gtk
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gst, Gtk, Pango
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), "/usr/local/lib/latte"]
 import latte_camera
-from latte_viewer import Buttons, Viewer, rounded, to_surface
+import latte_codes
+from latte_viewer import draw_back, Buttons, Viewer, rounded, to_surface
 
 FRONT, BACK = "ov5693", "t4ka3"
 CSS = """
 window, .stage { background: #000; }
-.bar { padding: 16px 12px; }
-.bar button { background: none; border: none; box-shadow: none; padding: 0; min-width: 56px; min-height: 56px;
-  border-radius: 40px; }
-.bar button.round, .modes { background: rgba(40,40,42,.6); }
-.bar button:active { background: rgba(120,120,124,.7); }
-.modes { border-radius: 28px; padding: 4px; }
-.bar .modes button { min-width: 48px; min-height: 48px; background: none; }
-.bar .modes button:checked { background: #fff; }
-.card { background: rgba(28,28,30,.86); border-radius: 22px; padding: 8px 16px; }
-.card label { color: #fff; font-size: 15px; }
-.card button, .tune button { background: #48484a; color: #fff; border: none; box-shadow: none; text-shadow: none;
-  min-height: 34px; min-width: 34px; padding: 2px 10px; border-radius: 19px; }
-.card button:checked, .tune button:checked { background: #fff; }
-.card button:checked label, .tune button:checked label { color: #000; }
-.card button label { font-size: 14px; }
-.card switch { background: #48484a; border: none; }
-.card switch:checked { background: #30d158; }
-.tune { background: rgba(28,28,30,.88); border-radius: 18px; padding: 12px; }
+.panel button, .tools button, .zoom button { background: none; border: none; box-shadow: none; text-shadow: none;
+  color: #fff; padding: 0; }
+.panel button { min-width: 60px; min-height: 60px; border-radius: 40px; }
+.panel button.round { background: #20282a; }
+.panel button.round:active, .tools button:active { background: #4c5e62; }
+.modes { background: #171d1f; border-radius: 28px; padding: 4px; }
+.panel .modes button { min-width: 48px; min-height: 48px; border-radius: 24px; }
+.panel .modes button:checked, .zoom button:checked { background: #cfe6ec; }
+.tools button { min-width: 48px; min-height: 48px; border-radius: 24px; }
+.tools button.on { background: #2f4b52; }
+.zoom { background: #171d1f; border-radius: 24px; padding: 4px; }
+.zoom button { min-width: 48px; min-height: 40px; border-radius: 20px; }
+.zoom button label { font-size: 14px; font-weight: bold; }
+.zoom button:checked label { color: #000; }
+.sheet { background: #0e1213; }
+.sheet .head { font-size: 21px; font-weight: bold; }
+.sheet .part { color: #9fd0dc; font-size: 14px; font-weight: bold; }
+.sheet label { color: #fff; font-size: 16px; }
+.sheet button, .tune button { background: #263033; color: #fff; border: none; box-shadow: none; text-shadow: none;
+  min-height: 40px; min-width: 40px; padding: 2px 14px; border-radius: 22px; }
+.sheet button.back { background: none; padding: 0; min-width: 48px; min-height: 48px; }
+.sheet button:checked, .tune button:checked { background: #cfe6ec; }
+.sheet button:checked label, .tune button:checked label { color: #000; }
+.sheet button label { font-size: 15px; }
+.sheet switch { background: #3a4649; border: none; }
+.sheet switch:checked { background: #4f9fb2; }
+.tune { background: rgba(14,18,19,.92); border-radius: 22px; padding: 14px; }
 .tune label { color: #fff; font-size: 14px; }
-.tune scale trough { min-height: 6px; background: #5a5a5e; border: none; }
-.tune scale slider { min-width: 28px; min-height: 28px; background: #fff; }
+.tune scale trough { min-height: 6px; background: #4c5e62; border: none; }
+.tune scale slider { min-width: 28px; min-height: 28px; background: #fff; border-radius: 14px; }
+.code { background: #cfe6ec; border: none; box-shadow: none; text-shadow: none; border-radius: 26px;
+  min-height: 52px; padding: 0 24px; }
+.code label { color: #000; font-size: 16px; font-weight: bold; }
+.told { background: rgba(14,18,19,.96); border-radius: 26px; padding: 20px; }
+.told label { color: #fff; font-size: 16px; }
+.told .head { font-size: 19px; font-weight: bold; }
+.told button { background: #263033; border: none; box-shadow: none; text-shadow: none; border-radius: 24px;
+  min-height: 48px; padding: 0 20px; }
+.told button.main { background: #cfe6ec; }
+.told button.main label { color: #000; }
 .note { color: #fff; background: rgba(0,0,0,.6); border-radius: 18px; padding: 8px 18px; font-size: 15px; }
 .count { color: #fff; font-size: 140px; font-weight: bold; text-shadow: 0 2px 12px rgba(0,0,0,.7); }
-.clock { color: #fff; background: #d9302a; border-radius: 16px; padding: 5px 14px; font-size: 16px; font-weight: bold; }
+.clock { color: #fff; background: #e8504a; border-radius: 18px; padding: 6px 18px; font-size: 16px; font-weight: bold; }
+.clock.still { background: #3a4649; }
 """.encode()
 SAVED = os.path.join(GLib.get_user_config_dir(), "latte-camera.json")
 SLIDERS = (("brightness", "Яркость"), ("contrast", "Контраст"), ("saturation", "Насыщенность"),
            ("warmth", "Теплота"), ("sharpness", "Резкость фото"))
 # What can be chosen in the settings; the first value is the default
 CHOICES = {"delay": (0, 3, 10), "effect": ("fly", "flash", "none"), "size": ("1280x960", "1600x1200"),
-           "click": (True, False), "voice": (True, False), "grid": (False, True)}
+           "click": (True, False), "voice": (True, False), "grid": (False, True), "codes": (True, False)}
 SHUTTER = "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga"
-BAR = 104          # room for the buttons
+PANEL = 184        # the shutter and what goes with it; nothing lies on the picture
+STRIP = 60         # quick settings above the picture, zoom below it
+ZOOMS, FARTHEST = (1, 2, 3), 4.0
+LOST = 0.9         # seconds a QR code stays marked after it was last seen
 FLY, FLASH = 0.45, 0.16  # seconds
 ENOUGH = 300 << 20  # bytes that must stay free while recording
 # Turn of the picture for each way the tablet is held (iio-sensor-proxy names). The panel is a
@@ -116,14 +141,117 @@ def draw_flip(context, _app):
         context.restore()
 
 
-def draw_tune(context, _app):
+def draw_gear(context, _app):
     context.set_line_width(2.2)
-    for y, knob in ((-7, 5), (0, -5), (7, 2)):
-        context.move_to(-11, y)
-        context.line_to(11, y)
-        context.stroke()
-        context.arc(knob, y, 3.4, 0, 2 * math.pi)
+    for tooth in range(8):
+        context.save()
+        context.rotate(tooth * math.pi / 4)
+        rounded(context, -2.4, -11.5, 4.8, 5, 1.2)
         context.fill()
+        context.restore()
+    context.arc(0, 0, 7, 0, 2 * math.pi)
+    context.stroke()
+    context.arc(0, 0, 2.4, 0, 2 * math.pi)
+    context.fill()
+
+
+def write(context, words, size, y=0.0):
+    context.select_font_face("Ubuntu", cairo.FontSlant.NORMAL, cairo.FontWeight.BOLD)
+    context.set_font_size(size)
+    left, top, width, height = context.text_extents(words)[:4]
+    context.move_to(-left - width / 2, y - top - height / 2)
+    context.show_text(words)
+
+
+def strike(context):
+    """What is switched off is crossed out."""
+    context.set_line_width(2.2)
+    context.move_to(-10, -10)
+    context.line_to(10, 10)
+    context.stroke()
+
+
+def draw_timer(context, app):
+    context.set_line_width(2.2)
+    context.arc(0, 1.5, 9.5, 0, 2 * math.pi)
+    context.move_to(-3.5, -11)
+    context.line_to(3.5, -11)
+    context.stroke()
+    if app.chosen["delay"]:
+        write(context, str(app.chosen["delay"]), 10.5, 1.5)
+    else:
+        context.move_to(0, 1.5)
+        context.line_to(0, -4)
+        context.stroke()
+
+
+def draw_thirds(context, _app):
+    context.set_line_width(2)
+    rounded(context, -10, -10, 20, 20, 3)
+    context.stroke()
+    context.set_line_width(1.4)
+    for at in (-3.4, 3.4):
+        context.move_to(at, -10)
+        context.line_to(at, 10)
+        context.move_to(-10, at)
+        context.line_to(10, at)
+    context.stroke()
+
+
+def draw_click(context, app):
+    for x, y in ((-10, -3.5), (-5.5, -3.5), (0, -9), (0, 9), (-5.5, 3.5), (-10, 3.5)):
+        context.line_to(x, y)
+    context.fill()
+    context.set_line_width(2)
+    if app.chosen["click"]:
+        for radius in (5, 9.5):
+            context.new_sub_path()
+            context.arc(1.5, 0, radius, -0.8, 0.8)
+        context.stroke()
+    else:
+        strike(context)
+
+
+def draw_voice(context, app):
+    rounded(context, -3.5, -11, 7, 13, 3.5)
+    context.fill()
+    context.set_line_width(2)
+    context.arc(0, -1.5, 7, 0, math.pi)
+    context.move_to(0, 5.5)
+    context.line_to(0, 10)
+    context.stroke()
+    if not app.chosen["voice"]:
+        strike(context)
+
+
+def draw_mirror(context, _app):
+    context.set_line_width(2)
+    context.move_to(0, -11)
+    context.line_to(0, 11)
+    context.stroke()
+    for side in (-1, 1):
+        context.move_to(side * 3.5, -7)
+        context.line_to(side * 11, 7)
+        context.line_to(side * 3.5, 7)
+        context.close_path()
+        context.stroke() if side > 0 else context.fill()
+
+
+def draw_size(context, app):
+    context.set_line_width(2)
+    rounded(context, -14, -9, 28, 18, 4)
+    context.stroke()
+    write(context, app.chosen["size"].split("x")[1], 10)
+
+
+def draw_pause(context, app):
+    if app.recorder and app.recorder.paused:  # go on
+        context.set_source_rgb(0.95, 0.33, 0.3)
+        context.arc(0, 0, 10, 0, 2 * math.pi)
+    else:
+        rounded(context, -8, -10, 5.5, 20, 1.5)
+        rounded(context, 2.5, -10, 5.5, 20, 1.5)
+    context.fill()
 
 
 def draw_photo(context, _app):
@@ -147,24 +275,35 @@ def draw_video(context, _app):
 
 
 def draw_shutter(context, app):
-    context.set_line_width(4)
-    context.arc(0, 0, 35, 0, 2 * math.pi)
-    context.stroke()
-    if app.video:
-        context.set_source_rgb(0.92, 0.2, 0.18)
-    if app.recorder:
-        rounded(context, -13, -13, 26, 26, 6)
-    else:
-        context.arc(0, 0, 29, 0, 2 * math.pi)
+    """A white disc; a red dot in it for a video, a square while one is recorded."""
+    if app.shot.get_state_flags() & Gtk.StateFlags.ACTIVE:
+        context.scale(0.9, 0.9)
+    context.arc(0, 0, 40, 0, 2 * math.pi)
     context.fill()
+    if app.recorder:
+        context.set_source_rgb(0.91, 0.31, 0.29)
+        rounded(context, -12, -12, 24, 24, 4)
+        context.fill()
+    elif app.video:
+        context.set_source_rgb(0.91, 0.31, 0.29)
+        context.arc(0, 0, 13, 0, 2 * math.pi)
+        context.fill()
+    else:
+        context.set_source_rgba(0, 0, 0, 0.75)
+        context.set_line_width(2)
+        context.arc(0, 0, 35, 0, 2 * math.pi)
+        context.stroke()
 
 
 def draw_last(context, app):
     """The latest photo or video, as on a phone."""
     if app.thumb is None:
+        context.set_source_rgb(0.13, 0.16, 0.17)
+        rounded(context, -28, -28, 56, 56, 14)
+        context.fill()
         return
     context.save()
-    context.arc(0, 0, 28, 0, 2 * math.pi)
+    rounded(context, -28, -28, 56, 56, 14)
     context.clip()
     across, down = app.thumb.get_width(), app.thumb.get_height()
     scale = 56 / min(across, down)
@@ -178,9 +317,6 @@ def draw_last(context, app):
         context.line_to(9, 0)
         context.line_to(-5, 8)
         context.fill()
-    context.set_line_width(2)
-    context.arc(0, 0, 27, 0, 2 * math.pi)
-    context.stroke()
 
 
 class Click:
@@ -221,6 +357,10 @@ class App(Gtk.Application, Buttons):
         self.thumb_video = self.told = False
         self.effect = self.mark = None
         self.tries, self.stuck = 0, False
+        self.zoom, self.pinched = 1.0, 0.0
+        self.area = (0, 0, 1, 1)
+        self.scanner, self.scanning, self.scanned = latte_codes.Scanner(), False, 0.0
+        self.code = None  # text, corners in the picture of the sensor, when it was seen
         self.look, self.counting = latte_camera.Look(), 0
         self.chosen = {name: values[0] for name, values in CHOICES.items()}
         self.load()
@@ -249,41 +389,50 @@ class App(Gtk.Application, Buttons):
         except OSError as error:
             self.say(f"Настройки не сохранились: {error.strerror}")
 
-    def make_sheet(self):
-        """A small card with what matters for the chosen mode."""
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, no_show_all=True)
-        card.get_style_context().add_class("card")
+    def open_sheet(self, _button=None):
+        """All settings on a page of their own; the quick ones are above the picture as well."""
+        self.tune.hide()
+        for old in self.sheet.get_children():
+            old.destroy()
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin=16)
+        head = Gtk.Box(spacing=8)
+        head.add(self.button(draw_back, "back", "Назад", lambda _b: self.sheet.hide()))
+        title = Gtk.Label(label="Настройки камеры")
+        title.get_style_context().add_class("head")
+        head.add(title)
+        page.add(head)
         colours, place = Gtk.Button(label="Настроить"), Gtk.Button(label="Открыть")
-        colours.connect("clicked", lambda _b: self.toggle(self.tune, self.sheet))
+        colours.connect("clicked", self.open_tune)
         place.connect("clicked", self.open_folder)
-        self.rows = []
-        for video, name, control in (
-                (False, "Таймер", self.choice("delay", ("Нет", "3 с", "10 с"))),
-                (False, "Эффект", self.choice("effect", ("Полёт", "Вспышка", "Нет"))),
-                (False, "Звук затвора", self.switch_for("click")),
-                (False, "Зеркальное селфи", self.switch_for("mirror")),
-                (True, "Размер", self.choice("size", ("1280×960", "1600×1200"))),
-                (True, "Звук", self.switch_for("voice")),
-                (None, "Сетка", self.switch_for("grid")),
-                (None, "Цвет", colours),
-                (None, "Папка", place)):
-            row = Gtk.Box(spacing=24)
-            row.set_size_request(320, 50)
-            row.pack_start(Gtk.Label(label=name, xalign=0), True, True, 0)
-            control.set_valign(Gtk.Align.CENTER)
-            control.get_accessible().set_name(name)
-            row.add(control)
-            row.show_all()
-            card.add(row)
-            self.rows.append((video, row))
-        card.set_halign(Gtk.Align.END)
-        card.set_valign(Gtk.Align.START)
-        self.fit_sheet()
-        return card
+        for part, rows in (
+                ("Общие", (("Сетка", self.switch_for("grid")), ("Цвет и резкость", colours),
+                           ("Папка со снимками", place))),
+                ("Фото", (("Таймер", self.choice("delay", ("Нет", "3 с", "10 с"))),
+                          ("Эффект снимка", self.choice("effect", ("Полёт", "Вспышка", "Нет"))),
+                          ("Искать QR-коды", self.switch_for("codes")),
+                          ("Звук затвора", self.switch_for("click")),
+                          ("Зеркальное селфи", self.switch_for("mirror")))),
+                ("Видео", (("Размер", self.choice("size", ("1280×960", "1600×1200"))),
+                           ("Записывать звук", self.switch_for("voice"))))):
+            name = Gtk.Label(label=part, xalign=0, margin_top=12, margin_start=12)
+            name.get_style_context().add_class("part")
+            page.add(name)
+            for words, control in rows:
+                row = Gtk.Box(spacing=24, margin_start=12, margin_end=12)
+                row.set_size_request(-1, 54)
+                row.pack_start(Gtk.Label(label=words, xalign=0), True, True, 0)
+                control.set_valign(Gtk.Align.CENTER)
+                control.get_accessible().set_name(words)
+                row.add(control)
+                page.add(row)
+        page.show_all()
+        self.sheet.add(page)
+        self.sheet.get_child().show()
+        self.sheet.show()
 
-    def fit_sheet(self):
-        for video, row in self.rows:
-            row.set_visible(video is None or video == self.video)
+    def open_tune(self, _button):
+        self.sheet.hide()
+        self.tune.show()
 
     def open_folder(self, _button):
         place = folder(self.video)[0]
@@ -313,6 +462,7 @@ class App(Gtk.Application, Buttons):
             self.chosen[name] = value
         self.store()
         self.stage.queue_draw()
+        self.fit_tools()
 
     def make_tune(self):
         """One slider under the picture, and what it changes."""
@@ -396,23 +546,31 @@ class App(Gtk.Application, Buttons):
         self.window.connect("destroy", lambda _w: self.close())
         self.window.connect("window-state-event", self.on_state)
         self.stage = Gtk.DrawingArea()
-        self.stage.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-        self.stage.connect("button-press-event", self.tapped)
+        self.stage.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK
+                              | Gdk.EventMask.TOUCH_MASK)
+        self.finger = Gtk.GestureMultiPress.new(self.stage)
+        self.finger.connect("released", lambda _g, _n, x, y: self.tapped(x, y))
+        self.pinch = Gtk.GestureZoom.new(self.stage)
+        self.pinch.connect("begin", lambda *_: setattr(self, "grip", self.zoom))
+        self.pinch.connect("scale-changed", self.pinching)
         self.stage.connect("draw", self.draw)
         page = Gtk.Overlay()
         page.get_style_context().add_class("stage")
         page.add(self.stage)
-        self.note = Gtk.Label(halign=Gtk.Align.CENTER, valign=Gtk.Align.START, margin=8, no_show_all=True)
+        self.note = Gtk.Label(halign=Gtk.Align.CENTER, valign=Gtk.Align.START, no_show_all=True)
         self.note.get_style_context().add_class("note")
         self.count = Gtk.Label(no_show_all=True)
         self.count.get_style_context().add_class("count")
-        self.clock = Gtk.Label(halign=Gtk.Align.CENTER, valign=Gtk.Align.START, margin=10, no_show_all=True)
+        self.clock = Gtk.Label(halign=Gtk.Align.CENTER, valign=Gtk.Align.START, no_show_all=True)
         self.clock.get_style_context().add_class("clock")
-        self.sheet, self.tune = self.make_sheet(), self.make_tune()
+        self.sheet = Gtk.ScrolledWindow(no_show_all=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.sheet.get_style_context().add_class("sheet")
+        self.tune = self.make_tune()
         self.viewer = Viewer(self)
-        for widget in (self.count, self.clock, self.make_bar(), self.tune, self.sheet, self.viewer, self.note):
+        for widget in (self.count, self.clock, self.make_tools(), self.make_zoom(), self.make_bar(), self.tune, *self.make_codes(),
+                       self.sheet, self.viewer, self.note):
             page.add_overlay(widget)
-        for widget in (self.count, self.clock, self.bar):
+        for widget in (self.count, self.clock):
             page.set_overlay_pass_through(widget, True)
         page.set_overlay_pass_through(self.note, True)
         self.window.add(page)
@@ -425,15 +583,100 @@ class App(Gtk.Application, Buttons):
         self.watch_orientation()
         self.start()
 
+    def make_tools(self):
+        """Quick settings in a row above the picture. A tap changes them at once."""
+        self.tools = Gtk.Box(spacing=14, halign=Gtk.Align.CENTER, valign=Gtk.Align.START, margin_top=6)
+        self.tools.get_style_context().add_class("tools")
+        self.quick = {}
+        for name, drawing, title in (("delay", draw_timer, "Таймер"), ("size", draw_size, "Размер видео"),
+                                     ("voice", draw_voice, "Звук видео"), ("click", draw_click, "Звук затвора"),
+                                     ("mirror", draw_mirror, "Зеркальное селфи"), ("grid", draw_thirds, "Сетка")):
+            button = self.button(drawing, "quick", title, lambda _b, n=name, t=title: self.next(n, t), 30)
+            button.set_no_show_all(True)
+            button.get_child().show()
+            self.quick[name] = button
+            self.tools.add(button)
+        self.tools.add(self.button(draw_gear, "quick", "Настройки", self.open_sheet, 30))
+        self.fit_tools()
+        return self.tools
+
+    def next(self, name, title):
+        if name == "mirror":
+            value = not self.look.mirror
+        else:
+            values = CHOICES[name]
+            value = values[(values.index(self.chosen[name]) + 1) % len(values)]
+        self.choose(name, value)
+        words = {True: "вкл", False: "выкл"}[value] if isinstance(value, bool) else (
+            value.replace("x", "×") if name == "size" else f"{value} с" if value else "нет")
+        self.say(f"{title}: {words}", 1)
+
+    def fit_tools(self):
+        """Only what matters for the chosen mode and camera."""
+        shown = {"size", "voice", "grid"} if self.video else {"delay", "click", "grid"}
+        if self.sensor == FRONT and not self.video:
+            shown.add("mirror")
+        for name, button in self.quick.items():
+            button.set_visible(name in shown)
+            style = button.get_style_context()
+            on = name in ("delay", "grid") and self.chosen[name] or name == "mirror" and self.look.mirror
+            (style.add_class if on else style.remove_class)("on")
+            button.queue_draw()
+
+    def make_zoom(self):
+        self.zoomer, first = Gtk.Box(spacing=2, halign=Gtk.Align.CENTER, valign=Gtk.Align.END), None
+        self.zoomer.get_style_context().add_class("zoom")
+        self.steps = []
+        for value in ZOOMS:
+            button = Gtk.RadioButton.new_with_label_from_widget(first, f"{value}×")
+            first = first or button
+            button.set_mode(False)
+            button.connect("clicked", lambda b, v: b.get_active() and self.set_zoom(v), value)
+            self.steps.append(button)
+            self.zoomer.add(button)
+        self.fitting = False
+        return self.zoomer
+
+    def pinching(self, _gesture, scale):
+        self.pinched = time.monotonic()
+        self.set_zoom(self.grip * scale)
+
+    def set_zoom(self, value):
+        """Digital: the middle of the picture, in the photo and in the video as well."""
+        if self.fitting:
+            return
+        self.zoom = max(1.0, min(FARTHEST, value))
+        near = max((step for step in ZOOMS if step <= self.zoom + 0.05), default=1)
+        self.fitting = True  # the buttons answer to set_active too
+        for step, button in zip(ZOOMS, self.steps):
+            exact = step != near or abs(self.zoom - step) < 0.05
+            button.set_label(f"{step}×" if exact else f"{self.zoom:.1f}×".replace(".", ","))
+            if step == near:
+                button.set_active(True)
+        self.fitting = False
+        self.apply_zoom()
+
+    def apply_zoom(self):
+        if self.camera:
+            margins = latte_camera.cut(self.zoom, *self.camera.size)
+            for name, value in margins.items():
+                self.camera.pipeline.get_by_name("crop").set_property(name, value)
+            if self.recorder:
+                self.recorder.zoom(margins)
+
     def make_bar(self):
-        """Along the right edge, under the thumb; along the bottom when the tablet stands upright."""
-        self.bar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.bar.get_style_context().add_class("bar")
-        self.gear = self.button(draw_tune, "round", "Настройки", lambda _b: self.toggle(self.sheet, self.tune))
-        self.swap = self.button(draw_flip, "round", "Сменить камеру", lambda _b: self.switch())
-        self.shot = self.button(draw_shutter, "shot", "Снять", lambda _b: self.press(), 78)
-        self.gallery = self.button(draw_last, "last", "Последний снимок", self.open_last, 56)
-        self.modes, first = Gtk.Box(), None
+        """On the right, under the thumb; at the bottom when the tablet stands upright."""
+        self.bar = Gtk.Box()
+        self.bar.get_style_context().add_class("panel")
+        self.swap = self.button(draw_flip, "round", "Сменить камеру", lambda _b: self.switch(), 26)
+        self.shot = self.button(draw_shutter, "shot", "Снять", lambda _b: self.press(), 84)
+        self.shot.connect("state-flags-changed", lambda b, _f: b.queue_draw())
+        self.gallery = self.button(draw_last, "last", "Последний снимок", self.open_last, 60)
+        self.halt = self.button(draw_pause, "round", "Пауза", self.pause_or_go_on, 26)
+        self.side = Gtk.Stack(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        for widget in (self.gallery, self.halt):
+            self.side.add(widget)
+        self.modes, first = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER), None
         self.modes.get_style_context().add_class("modes")
         for video, drawing, title in ((False, draw_photo, "Фото"), (True, draw_video, "Видео")):
             mode = Gtk.RadioButton.new_from_widget(first)
@@ -442,14 +685,11 @@ class App(Gtk.Application, Buttons):
             self.dress(mode, drawing, "mode", title, 24)
             mode.connect("toggled", lambda b, v: b.get_active() and self.set_mode(v), video)
             self.modes.add(mode)
-        self.modes.set_halign(Gtk.Align.CENTER)
-        self.modes.set_valign(Gtk.Align.CENTER)
-        self.middle = Gtk.Box(spacing=22)
-        for widget in (self.swap, self.shot, self.gallery):
+        self.middle = Gtk.Box(spacing=34, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        for widget in (self.swap, self.shot, self.side):
             self.middle.add(widget)
-        self.bar.pack_start(self.gear, False, False, 0)
-        self.bar.pack_end(self.modes, False, False, 0)
-        self.bar.set_center_widget(self.middle)
+        self.bar.pack_start(self.middle, True, True, 0)
+        self.bar.pack_start(self.modes, True, True, 0)
         return self.bar
 
     def lay_out(self, _stage, space):
@@ -457,39 +697,39 @@ class App(Gtk.Application, Buttons):
         way = Gtk.Orientation.HORIZONTAL if upright else Gtk.Orientation.VERTICAL
 
         def apply():
-            self.bar.set_orientation(way)
+            across = Gtk.Orientation.VERTICAL if upright else Gtk.Orientation.HORIZONTAL
+            self.bar.set_orientation(across)
             self.middle.set_orientation(way)
             self.modes.set_orientation(way)
             self.bar.set_halign(Gtk.Align.FILL if upright else Gtk.Align.END)
             self.bar.set_valign(Gtk.Align.END if upright else Gtk.Align.FILL)
-            self.bar.set_size_request(-1 if upright else BAR, -1)
-            for widget in (self.sheet, self.tune):
-                widget.set_margin_end(0 if upright else BAR)
-                widget.set_margin_bottom(BAR + 16 if upright else 0)
-            self.sheet.set_valign(Gtk.Align.END if upright else Gtk.Align.START)
-            self.sheet.set_halign(Gtk.Align.CENTER if upright else Gtk.Align.END)
-            self.sheet.set_margin_top(16)
-            self.tune.set_margin_start(0)
-            if not upright:
-                self.tune.set_margin_bottom(20)
-            for widget in (self.note, self.clock, self.count):
-                widget.set_margin_end(10 if upright else BAR)
+            self.bar.set_size_request(-1 if upright else PANEL, PANEL if upright else -1)
+            aside, below = (0, PANEL) if upright else (PANEL, 0)
+            for widget in (self.tools, self.zoomer, self.sheet, self.tune, self.note, self.clock, self.count,
+                           self.offer, self.told):
+                widget.set_margin_end(aside)
+            self.zoomer.set_margin_bottom(below + 6)
+            self.sheet.set_margin_bottom(below)
+            self.tune.set_margin_bottom(below + STRIP + 12)
+            self.count.set_margin_bottom(below)
+            self.offer.set_margin_bottom(below + STRIP + 24)
+            self.told.set_margin_bottom(below + STRIP + 12)
+            self.clock.set_margin_top(12)
+            self.note.set_margin_top(STRIP + 12)
             return False
 
         if way != getattr(self, "way", None):
             self.way = way
             GLib.idle_add(apply)
 
-    @staticmethod
-    def toggle(panel, other):
-        other.hide()
-        panel.set_visible(not panel.get_visible())
-
     def set_mode(self, video):
         self.video = video
-        self.fit_sheet()
+        self.fit_tools()
         self.counting = 0
         self.count.hide()
+        self.code = None
+        self.offer.hide()
+        self.told.hide()
         self.shot.queue_draw()
 
     def make_screen(self):
@@ -507,8 +747,151 @@ class App(Gtk.Application, Buttons):
         self.screen.set_state(Gst.State.PLAYING)
 
     def show_frame(self, sink):
-        self.feed.emit("push-sample", sink.emit("pull-sample"))
+        sample = sink.emit("pull-sample")
+        self.feed.emit("push-sample", sample)
+        now = time.monotonic()
+        if (self.chosen["codes"] and self.scanner.ready and not self.video and not self.scanning
+                and now - self.scanned > (0.15 if self.code else 0.4)):
+            self.scanning, self.scanned = True, now
+            threading.Thread(target=self.scan, args=(sample,), daemon=True).start()
         return Gst.FlowReturn.OK
+
+    # QR codes -----------------------------------------------------------------
+
+    def make_codes(self):
+        """The button that comes with a code, and the card with what is in it."""
+        self.offer = Gtk.Button(label="Сканировать QR-код", halign=Gtk.Align.CENTER, valign=Gtk.Align.END,
+                                no_show_all=True)
+        self.offer.get_child().show()
+        self.offer.get_style_context().add_class("code")
+        self.offer.connect("clicked", self.read_code)
+        self.told = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, halign=Gtk.Align.CENTER,
+                            valign=Gtk.Align.END, no_show_all=True)
+        self.told.get_style_context().add_class("told")
+        return self.offer, self.told
+
+    def scan(self, sample):
+        code = None
+        try:
+            shape = sample.get_caps().get_structure(0)
+            width, height = shape.get_value("width"), shape.get_value("height")
+            code = self.scanner.scan(sample.get_buffer().extract_dup(0, width * height), width, height)
+        finally:
+            GLib.idle_add(self.seen, code)
+
+    def seen(self, code):
+        self.scanning = False
+        now = time.monotonic()
+        if not self.camera or self.video or not self.chosen["codes"]:
+            self.code = None
+        elif code:
+            self.code = (*code, now)
+        elif self.code and now - self.code[2] > LOST:
+            self.code = None
+        self.offer.set_visible(bool(self.code) and not self.told.get_visible() and not self.tune.get_visible())
+        return False
+
+    def on_screen(self, across, down):
+        """From the picture of the sensor to the screen; tapped() goes the other way."""
+        turn = TURN[self.sensor][self.upright or self.orientation]
+        across, down = {0: (across, down), 90: (1 - down, across), 180: (1 - across, 1 - down),
+                        270: (down, 1 - across)}[turn]
+        if self.sensor == FRONT:
+            across = 1 - across
+        x, y, width, height = self.area
+        return x + across * width, y + down * height
+
+    def code_corners(self):
+        """A little outside the code, so that the line does not touch it."""
+        corners = [self.on_screen(*corner) for corner in self.code[1]]
+        middle = [sum(corner[axis] for corner in corners) / 4 for axis in (0, 1)]
+        return [tuple(middle[axis] + (corner[axis] - middle[axis]) * 1.12 for axis in (0, 1)) for corner in corners]
+
+    def draw_code(self, context):
+        context.save()
+        for corner in self.code_corners():
+            context.line_to(*corner)
+        context.close_path()
+        context.set_line_join(cairo.LineJoin.ROUND)
+        context.set_source_rgba(1, 0.8, 0, 0.18)
+        context.fill_preserve()
+        context.set_source_rgb(1, 0.8, 0)  # seen on the white margin of a code as well as on a dark wall
+        context.set_line_width(5)
+        context.stroke()
+        context.restore()
+
+    def on_code(self, left, top):
+        if not self.code:
+            return False
+        corners = self.code_corners()
+        return (min(x for x, _y in corners) <= left <= max(x for x, _y in corners)
+                and min(y for _x, y in corners) <= top <= max(y for _x, y in corners))
+
+    def read_code(self, _button=None):
+        """Nothing is opened by itself: a code may lead anywhere, so the whole address is shown first."""
+        if not self.code:
+            return
+        text = self.code[0]
+        title, words, action = latte_codes.explain(text)
+        for old in self.told.get_children():
+            old.destroy()
+        head = Gtk.Label(label=title, xalign=0, wrap=True, max_width_chars=44)
+        head.get_style_context().add_class("head")
+        body = Gtk.Label(label=words, xalign=0, yalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                         max_width_chars=52, width_chars=40)
+        page = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
+                                  max_content_height=220)
+        page.add(body)
+        row = Gtk.Box(spacing=10, halign=Gtk.Align.END)
+        actions = [("Закрыть", lambda _b: self.told.hide()), ("Скопировать", lambda _b: self.copy(text))]
+        if action:
+            kind, value = action
+            actions.append(("Подключиться", lambda _b: self.join(value)) if kind == "wifi"
+                           else ("Открыть", lambda _b: self.follow(value)))
+        for name, what in actions:
+            button = Gtk.Button(label=name)
+            button.connect("clicked", what)
+            row.add(button)
+        if action:
+            button.get_style_context().add_class("main")
+        for widget in (head, page, row):
+            widget.show_all()
+            self.told.add(widget)
+        self.offer.hide()
+        self.told.show()
+
+    def copy(self, text):
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(text, -1)
+        self.told.hide()
+        self.say("Скопировано", 1)
+
+    def follow(self, address):
+        self.told.hide()
+        try:
+            Gio.AppInfo.launch_default_for_uri(address, None)
+        except GLib.Error:
+            self.say("Нет программы, которая это откроет")
+
+    def join(self, fields):
+        self.told.hide()
+        self.say(f"Подключаюсь к «{fields['S']}»…", 0)
+        command = ["nmcli", "--wait", "30", "device", "wifi", "connect", fields["S"]]
+        if fields.get("P"):
+            command += ["password", fields["P"]]
+        if fields.get("H", "").lower() == "true":
+            command += ["hidden", "yes"]
+
+        def run():
+            try:
+                good = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+            except OSError:
+                good = False
+            GLib.idle_add(self.say, f"Подключено к «{fields['S']}»" if good
+                          else f"Не удалось подключиться к «{fields['S']}»")
+
+        threading.Thread(target=run, daemon=True).start()
+
+    # Drawing ------------------------------------------------------------------
 
     def painted(self, sink):
         picture = to_surface(sink.emit("pull-sample"))
@@ -530,11 +913,15 @@ class App(Gtk.Application, Buttons):
         self.drawn = time.monotonic()
         if self.picture:
             across, down = self.picture.get_width(), self.picture.get_height()
-            scale = min(width / across, height / down)
-            self.area = ((width - across * scale) / 2, (height - down * scale) / 2, across * scale, down * scale)
+            wide, tall = (width, height - PANEL) if width < height else (width - PANEL, height)
+            tall -= 2 * STRIP
+            scale = min(wide / across, tall / down)
+            self.area = ((wide - across * scale) / 2, STRIP + (tall - down * scale) / 2, across * scale, down * scale)
             self.paint(context, self.picture, *self.area)
             if self.chosen["grid"]:
                 self.draw_grid(context, *self.area)
+        if self.code and self.picture:
+            self.draw_code(context)
         if self.mark:
             self.draw_mark(context)
         if self.effect:
@@ -723,7 +1110,7 @@ class App(Gtk.Application, Buttons):
             return
         try:
             self.camera = latte_camera.Camera(
-                self.sensor, "videoscale method=nearest-neighbour ! video/x-raw,width=1024,height=768 "
+                self.sensor, "videocrop name=crop ! videoscale method=nearest-neighbour ! video/x-raw,width=1024,height=768 "
                 "! appsink name=preview emit-signals=true max-buffers=1 drop=true sync=false",
                 on_stats=lambda _auto: GLib.idle_add(self.colour))
         except (OSError, GLib.Error) as error:
@@ -738,6 +1125,7 @@ class App(Gtk.Application, Buttons):
         self.camera.auto.look = self.look
         self.camera.pipeline.get_by_name("preview").connect("new-sample", self.show_frame)
         self.flip.set_property("video-direction", self.direction())
+        self.apply_zoom()
         bus = self.camera.pipeline.get_bus()
         bus.add_signal_watch()
         bus.connect("message::error", self.on_error)
@@ -825,8 +1213,13 @@ class App(Gtk.Application, Buttons):
             self.wanted.append(self.switch)
             return
         self.stop()
-        self.mark = None
+        self.mark = self.code = None
+        self.offer.hide()
+        self.set_zoom(1)
         self.sensor = FRONT if self.sensor == BACK else BACK
+        self.fit_tools()
+        if self.recorder:  # the frames of the two cameras differ in size
+            self.recorder.zoom(latte_camera.cut(1, 1600, 1200))
         self.start()
 
     # Focus and photos ---------------------------------------------------------
@@ -855,19 +1248,25 @@ class App(Gtk.Application, Buttons):
 
         threading.Thread(target=run, daemon=True).start()
 
-    def tapped(self, _stage, event):
-        if self.sheet.get_visible() or self.tune.get_visible():  # a tap beside a panel closes it
-            self.sheet.hide()
+    def tapped(self, left, top):
+        if time.monotonic() - self.pinched < 0.4:  # the last finger of two
+            return
+        if self.tune.get_visible() or self.told.get_visible():  # a tap beside it closes it
             self.tune.hide()
+            self.told.hide()
+            return
+        if self.on_code(left, top):
+            self.read_code()
             return
         if not self.picture or self.sensor != BACK or self.busy:
             return
         x, y, width, height = self.area
-        across, down = (event.x - x) / width, (event.y - y) / height
+        across, down = (left - x) / width, (top - y) / height
         if 0 <= across <= 1 and 0 <= down <= 1:
+            across, down = (0.5 + (part - 0.5) / self.zoom for part in (across, down))
             # From the picture as it is held back to the picture of the sensor
             self.focus({0: (across, down), 90: (down, 1 - across), 180: (1 - across, 1 - down),
-                        270: (1 - down, across)}[TURN[BACK][self.upright or self.orientation]], (event.x, event.y))
+                        270: (1 - down, across)}[TURN[BACK][self.upright or self.orientation]], (left, top))
 
     def focus(self, spot=(0.5, 0.5), place=None):
         if self.sensor != BACK or self.busy:
@@ -881,7 +1280,11 @@ class App(Gtk.Application, Buttons):
                 self.mark = (*place, True)
                 GLib.timeout_add(700, self.clear_mark, self.mark)
 
-        self.in_background(lambda camera: camera.focus(spot), done)
+        def work(camera):
+            if camera.focus(spot) is None and place:
+                GLib.idle_add(self.say, "Фокус не отвечает. Поможет перезагрузка планшета")
+
+        self.in_background(work, done)
 
     def clear_mark(self, mark):
         if self.mark is mark:
@@ -891,6 +1294,7 @@ class App(Gtk.Application, Buttons):
 
     def press(self):
         self.sheet.hide()
+        self.told.hide()
         self.tune.hide()
         if self.recorder:
             self.finish_recording()
@@ -916,9 +1320,10 @@ class App(Gtk.Application, Buttons):
         except (OSError, GLib.Error) as error:
             self.say(f"Запись не началась: {error}")
             return
+        self.apply_zoom()
         self.camera.tap = self.recorder.push
         self.first = self.picture
-        self.began = time.monotonic()
+        self.began, self.passed = time.monotonic(), 0.0
         self.cookie = self.inhibit(self.window, Gtk.ApplicationInhibitFlags.IDLE, "Запись видео")
         self.show_recording(True)
         self.note.hide()
@@ -926,21 +1331,36 @@ class App(Gtk.Application, Buttons):
         GLib.timeout_add(500, self.seconds)
 
     def show_recording(self, on):
-        for widget in (self.gear, self.gallery, self.modes):
+        for widget in (self.tools, self.modes):
             widget.set_opacity(0 if on else 1)  # hiding them would move the rest
             widget.set_sensitive(not on)
+        self.side.set_visible_child(self.halt if on else self.gallery)
+        self.clock.get_style_context().remove_class("still")
         self.clock.set_visible(on)
         self.shot.queue_draw()
 
     def seconds(self):
         if not self.recorder:
             return False
-        passed = int(time.monotonic() - self.began)
-        self.clock.set_text(f"● {passed // 60:02d}:{passed % 60:02d}")
+        passed = int(self.passed + (0 if self.recorder.paused else time.monotonic() - self.began))
+        self.clock.set_text(f"{passed // 3600:02d}:{passed // 60 % 60:02d}:{passed % 60:02d}")
         error = self.recorder.error()
         if error or shutil.disk_usage(os.path.dirname(self.recorder.path)).free < ENOUGH:
             self.finish_recording(f"Запись прервалась: {error}" if error else "Место кончилось, видео сохранено")
         return True
+
+    def pause_or_go_on(self, _button):
+        if not self.recorder:
+            return
+        pause = not self.recorder.paused
+        if pause:
+            self.passed += time.monotonic() - self.began
+        else:
+            self.began = time.monotonic()
+        self.recorder.pause(pause)
+        style = self.clock.get_style_context()
+        (style.add_class if pause else style.remove_class)("still")
+        self.halt.queue_draw()
 
     def finish_recording(self, reason=None):
         recorder, self.recorder = self.recorder, None
@@ -1013,7 +1433,7 @@ class App(Gtk.Application, Buttons):
         def work(camera):
             path = new_file(False)
             try:
-                camera.save(path, TURN[self.sensor][self.orientation], self.look.mirror and self.sensor == FRONT)
+                camera.save(path, TURN[self.sensor][self.orientation], self.look.mirror and self.sensor == FRONT, self.zoom)
             finally:
                 self.saving = False
             self.last = path
