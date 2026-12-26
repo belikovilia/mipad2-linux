@@ -2,3 +2,4 @@
 ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="lcd-backlight", RUN+="/bin/chgrp video /sys/class/backlight/lcd-backlight/bl_power", RUN+="/bin/chmod g+w /sys/class/backlight/lcd-backlight/bl_power"
 ACTION=="add", SUBSYSTEM=="leds", KERNEL=="mipad2:white:touch-buttons-backlight", RUN+="/bin/chgrp video /sys/class/leds/%k/brightness", RUN+="/bin/chmod g+w /sys/class/leds/%k/brightness"
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="gpio-keys|Power Button|Intel HID events|FTSC1000:00 2808:509C*|Mi Pad 2 keys", GROUP="video", MODE="0660"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="Lid Switch", GROUP="video", MODE="0660"
