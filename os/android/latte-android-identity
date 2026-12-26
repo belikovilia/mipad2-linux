@@ -1,0 +1,110 @@
+#!/usr/bin/python3 -I
+"""What Android applications are told about this device: maker, model and network address."""
+import json
+import random
+import sys
+
+import gi
+
+gi.require_version("Adw", "1")
+gi.require_version("Gtk", "4.0")
+from gi.repository import Adw, Gio, GLib, Gtk
+
+CONFIG = "/etc/latte/android.json"
+KNOWN = (  # brand, manufacturer, model, device
+    ("Xiaomi Mi Pad 2", "Как есть на самом деле", ("Xiaomi", "Xiaomi", "Mi Pad 2", "latte")),
+    ("Xiaomi Pad 6", "Планшет", ("Xiaomi", "Xiaomi", "23043RP34G", "pipa")),
+    ("Samsung Galaxy Tab S9", "Планшет", ("samsung", "samsung", "SM-X710", "gts9wifi")),
+    ("Google Pixel Tablet", "Планшет", ("google", "Google", "Pixel Tablet", "tangorpro")),
+    ("Google Pixel 8", "Телефон", ("google", "Google", "Pixel 8", "shiba")),
+)
+KEYS = "brand", "manufacturer", "model", "device"
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="cc.latte.AndroidIdentity")
+
+    def do_activate(self):
+        if self.get_active_window():
+            self.get_active_window().present()
+            return
+        self.busy = True
+        page = Adw.PreferencesPage()
+        group = Adw.PreferencesGroup(title="Каким приложения Android видят это устройство",
+                                     description="Чтобы выбор подействовал, закройте Android и откройте снова.")
+        self.marks, first = [], None
+        for title, subtitle, values in KNOWN:
+            mark = Gtk.CheckButton(group=first, valign=Gtk.Align.CENTER)
+            first = first or mark
+            mark.connect("toggled", lambda m, v: m.get_active() and self.save(**dict(zip(KEYS, v))), values)
+            row = Adw.ActionRow(title=title, subtitle=subtitle, activatable_widget=mark)
+            row.add_prefix(mark)
+            group.add(row)
+            self.marks.append((mark, values))
+        self.other = Gtk.CheckButton(group=first)
+        page.add(group)
+
+        group = Adw.PreferencesGroup(title="Своё название", description="Латинские буквы и цифры.")
+        self.maker = Adw.EntryRow(title="Производитель", show_apply_button=True)
+        self.model = Adw.EntryRow(title="Модель", show_apply_button=True)
+        self.maker.connect("apply", lambda r: self.save(brand=r.get_text(), manufacturer=r.get_text()))
+        self.model.connect("apply", lambda r: self.save(model=r.get_text(), device=r.get_text()))
+        group.add(self.maker)
+        group.add(self.model)
+        page.add(group)
+
+        group = Adw.PreferencesGroup(title="MAC-адрес Android", description="Его видят только приложения внутри Android. "
+                                     "Роутер и интернет видят адрес самого планшета.")
+        self.mac = Adw.ActionRow(title="Адрес", subtitle_selectable=True)
+        new = Gtk.Button(label="Новый случайный", valign=Gtk.Align.CENTER)
+        new.connect("clicked", lambda _b: self.save(mac=":".join(
+            [f"{random.randrange(256) & 0xFC | 2:02x}"] + [f"{random.randrange(256):02x}" for _ in range(5)])))
+        self.mac.add_suffix(new)
+        group.add(self.mac)
+        page.add(group)
+
+        self.toasts = Adw.ToastOverlay(child=page)
+        view = Adw.ToolbarView(content=self.toasts)
+        view.add_top_bar(Adw.HeaderBar())
+        self.show()
+        Adw.ApplicationWindow(application=self, title="Android: устройство", content=view,
+                              default_width=640, default_height=700).present()
+
+    def show(self):
+        self.busy = True
+        now = dict(zip(KEYS, KNOWN[0][2]), mac="")
+        try:
+            with open(CONFIG) as f:
+                now.update(json.load(f))
+        except (OSError, ValueError):
+            pass
+        self.maker.set_text(now["manufacturer"])
+        self.model.set_text(now["model"])
+        self.mac.set_subtitle(now["mac"] or "Обычный для Waydroid")
+        next((mark for mark, values in self.marks if values == tuple(now[k] for k in KEYS)), self.other).set_active(True)
+        self.busy = False
+
+    def save(self, **values):
+        if self.busy:
+            return
+
+        def done(process, result):
+            try:
+                _ok, _out, wrong = process.communicate_utf8_finish(result)
+                text = "Сохранено. Откройте Android заново" if process.get_successful() else \
+                    "Не подходит: только латинские буквы, цифры, пробел и . _ ( ) + -" if "wrong value" in wrong else \
+                    "Не удалось сохранить"
+            except GLib.Error:
+                text = "Не удалось сохранить"
+            self.toasts.add_toast(Adw.Toast(title=text, timeout=3))
+            self.show()
+
+        try:
+            Gio.Subprocess.new(["pkexec", "/usr/local/sbin/latte-android-prepare", "--set", json.dumps(values)],
+                               Gio.SubprocessFlags.STDERR_PIPE).communicate_utf8_async(None, None, done)
+        except GLib.Error:
+            self.toasts.add_toast(Adw.Toast(title="Не удалось сохранить", timeout=3))
+
+
+sys.exit(App().run(sys.argv))

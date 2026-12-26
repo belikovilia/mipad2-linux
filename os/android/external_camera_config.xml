@@ -1,0 +1,16 @@
+<!-- Goes to /var/lib/waydroid/overlay/vendor/etc. The ISP itself is left out: Android cannot use it, and it takes one user at a time -->
+<ExternalCamera>
+    <Provider>
+        <!-- /dev/video10 and 11 are cameras 0 and 1 for Android: it counts them from 0 -->
+        <CameraIdOffset>-10</CameraIdOffset>
+        <ignore><id>0</id></ignore>
+    </Provider>
+    <Device>
+        <MaxJpegBufferSize bytes="1048576"/>
+        <NumVideoBuffers count="4"/>
+        <NumStillBuffers count="2"/>
+        <FpsList>
+            <Limit width="1280" height="960" fpsBound="30.0"/>
+        </FpsList>
+    </Device>
+</ExternalCamera>

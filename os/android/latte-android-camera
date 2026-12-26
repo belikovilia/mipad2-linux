@@ -1,0 +1,180 @@
+#!/usr/bin/python3 -I
+"""Cameras of the Mi Pad 2 for Android.
+
+Android in Waydroid knows only USB cameras with MJPEG, the Atom ISP gives NV12 through one device for both
+sensors. Two virtual cameras (v4l2loopback) stand in between: when Android starts one, the driver says so,
+and only then the sensor is switched on. The pictures have exposure, colour and rotation done already.
+"""
+import errno
+import fcntl
+import os
+import struct
+import sys
+import threading
+
+import gi
+
+gi.require_version("Gst", "1.0")
+from gi.repository import Gio, GLib, Gst
+
+sys.path.insert(0, "/usr/local/lib/latte")
+import latte_camera as cam
+
+SIZE = 1280, 960
+# device: sensor, and the turn of its picture for every transform of the screen
+CAMERAS = {
+    "/dev/video10": ("t4ka3", {3: 0, 0: 1, 1: 2, 2: 3}),
+    "/dev/video11": ("ov5693", {3: 0, 0: 3, 1: 2, 2: 1}),
+}
+S_FMT, S_PARM, S_CTRL = 0xC0D05605, 0xC0CC5616, 0xC008561C
+SUBSCRIBE, DQEVENT = 0x4020565A, 0x80885659
+KEEP_FORMAT = 0x0098F900
+CLIENT_USAGE = 0x08000000 + 0x08E00000 + 1
+OUTPUT = 2
+MJPEG = int.from_bytes(b"MJPG", "little")
+
+
+def ready(path):
+    with open(f"/sys/class/video4linux/{os.path.basename(path)}/format") as f:
+        return f.read().strip() == "MJPG:%dx%d@30" % SIZE
+
+
+def open_output(path):
+    """The format stays with the device, so that Android finds it before anything is shown. When it is
+    there already it is not unlocked again: that would break the connection of everybody who has it open."""
+    fd = os.open(path, os.O_RDWR | os.O_CLOEXEC | os.O_NONBLOCK)
+    if not ready(path):
+        fcntl.ioctl(fd, S_CTRL, struct.pack("Ii", KEEP_FORMAT, 0))
+    fmt = struct.pack("I4x8I", OUTPUT, *SIZE, MJPEG, 1, 0, SIZE[0] * SIZE[1] * 2, 7, 0)
+    fcntl.ioctl(fd, S_FMT, fmt.ljust(208, b"\0"))
+    fcntl.ioctl(fd, S_PARM, struct.pack("5I", OUTPUT, 0x1000, 0, 1, 30).ljust(204, b"\0"))
+    fcntl.ioctl(fd, S_CTRL, struct.pack("Ii", KEEP_FORMAT, 1))
+    return fd
+
+
+class Bridge:
+    def __init__(self, path):
+        self.path = path
+        self.sensor, self.turns = CAMERAS[path]
+        self.fd = open_output(path)
+        self.camera = self.paint = None
+        self.used = False
+        self.timer = 0
+        fcntl.ioctl(self.fd, SUBSCRIBE, struct.pack("8I", CLIENT_USAGE, 0, 1, 0, 0, 0, 0, 0))
+        GLib.unix_fd_add_full(GLib.PRIORITY_DEFAULT, self.fd, GLib.IOCondition.PRI, self.event)
+
+    def event(self, fd, _condition):
+        try:
+            data = fcntl.ioctl(fd, DQEVENT, bytes(136))
+        except OSError as error:
+            return error.errno in (errno.ENOENT, errno.EAGAIN)
+        kind, count = struct.unpack_from("I4xI", data)
+        if kind == CLIENT_USAGE and bool(count) != self.used:
+            self.used = bool(count)
+            print(self.path, "in use" if self.used else "free", flush=True)
+            self.start() if self.used else self.stop()
+        return True
+
+    def start(self):
+        for other in bridges:  # one sensor at a time
+            if other is not self:
+                other.stop()
+        try:
+            self.paint = Gst.parse_launch(
+                "appsrc name=in is-live=true format=time do-timestamp=true max-buffers=1 leaky-type=downstream "
+                "! videobalance name=tone ! videoflip name=flip ! aspectratiocrop aspect-ratio=4/3 "
+                f"! videoscale ! video/x-raw,width={SIZE[0]},height={SIZE[1]},pixel-aspect-ratio=1/1 ! videoconvert "
+                "! video/x-raw,format=I420 ! jpegenc quality=85 "
+                "! appsink name=out emit-signals=true max-buffers=1 drop=true sync=false")
+            self.feed = self.paint.get_by_name("in")
+            self.paint.get_by_name("out").connect("new-sample", self.write)
+            self.aim()
+            self.camera = cam.Camera(self.sensor, "appsink name=view emit-signals=true max-buffers=1 drop=true sync=false",
+                                     *SIZE, on_stats=self.tone)
+            self.camera.pipeline.get_by_name("view").connect("new-sample", self.show)
+            self.paint.set_state(Gst.State.PLAYING)
+            self.camera.start()
+            self.timer = GLib.timeout_add(1000, self.aim)
+            if self.sensor == "t4ka3":
+                GLib.timeout_add(1500, self.focus, self.camera)
+        except (OSError, KeyError, GLib.Error) as error:  # the camera app of the tablet has it
+            print(self.path, error, flush=True)
+            self.stop()
+
+    def stop(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
+        if self.camera:
+            self.camera.stop()
+            self.camera = None
+        if self.paint:
+            self.paint.set_state(Gst.State.NULL)
+            self.paint = None
+
+    def focus(self, camera):
+        def search():
+            try:
+                camera.focus()
+            except (OSError, ValueError, AttributeError):  # switched off meanwhile
+                pass
+
+        if camera is self.camera:
+            threading.Thread(target=search, daemon=True).start()  # takes about two seconds
+        return False
+
+    def aim(self):
+        """The picture stands upright the way the shell has turned the screen."""
+        def told(shell, result):
+            try:
+                screens = shell.call_finish(result).unpack()[2]
+            except GLib.Error:
+                return
+            if screens and self.paint:
+                self.paint.get_by_name("flip").set_property("video-direction", self.turns.get(screens[0][3], 0))
+
+        shell.call("GetCurrentState", None, 0, 2000, None, told)
+        return True
+
+    def tone(self, auto):
+        paint = self.paint
+        if paint:
+            for name, value in cam.balance(auto.look, auto.dark).items():
+                paint.get_by_name("tone").set_property(name, value)
+
+    def show(self, sink):
+        sample = sink.emit("pull-sample")
+        if self.paint:
+            self.feed.emit("push-sample", sample)
+        return Gst.FlowReturn.OK
+
+    def write(self, sink):
+        data = sink.emit("pull-sample").get_buffer()
+        try:
+            os.write(self.fd, data.extract_dup(0, data.get_size()))
+        except OSError as error:
+            if error.errno != errno.EAGAIN:
+                print(self.path, error, flush=True)
+        return Gst.FlowReturn.OK
+
+
+if sys.argv[1:] == ["--formats"]:  # before Android starts, see latte-android-prepare
+    for path in CAMERAS:
+        try:
+            if not ready(path):
+                os.close(open_output(path))
+        except OSError as error:  # in use, then it is ready anyway
+            print(path, error)
+    sys.exit()
+
+Gst.init(None)
+shell = Gio.DBusProxy.new_for_bus_sync(Gio.BusType.SESSION, Gio.DBusProxyFlags.DO_NOT_LOAD_PROPERTIES, None,
+                                       "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
+                                       "org.gnome.Mutter.DisplayConfig", None)
+bridges = []
+bridges += [Bridge(path) for path in CAMERAS]
+loop = GLib.MainLoop()
+GLib.unix_signal_add(GLib.PRIORITY_HIGH, 15, loop.quit)
+loop.run()
+for bridge in bridges:
+    bridge.stop()

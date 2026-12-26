@@ -1,0 +1,83 @@
+#!/usr/bin/python3 -I
+"""Run as root while Android is running, once after every update of its image.
+
+Changes a copy of Android's part for USB cameras, which goes to the overlay:
+- the preview is given as YV12, which the graphics driver of this tablet (crocus) cannot show, so that
+  SurfaceFlinger crashes; the common YCbCr 4:2:0 works;
+- every camera is called "external", and applications do not find the front one among two of these.
+  /dev/video10 becomes the back camera and /dev/video11 the front one.
+Also puts latte-gbm-wrapper.c, built, in front of the library that maps buffers: photos need it.
+And says how to record video from these cameras: the image knows no sizes that they have."""
+import os
+import sys
+
+ROOT, OVERLAY, OURS = "/var/lib/waydroid/rootfs/vendor/", "/var/lib/waydroid/overlay/vendor/", "/usr/local/lib/latte-android/"
+CAMERA, WRAPPER, ORIGINAL = "lib/camera.device@3.4-external-impl.so", "libgbm_mesa_wrapper.so", "libgbm_mesa_wrapper_orig.so"
+PROFILES = "etc/media_profiles_V1_0.xml"
+CHANGES = (
+    # mov eax, YCBCR_420_888; mov ecx, YV12; cmove eax, ecx: what is chosen when an application leaves it open
+    (b"\xb8\x23\0\0\0\xb9YV12\x0f\x44\xc1", b"\xb8\x23\0\0\0\xb9\x23\0\0\0\x0f\x44\xc1"),
+    # a check that never fails, then facing = 2 (external); now facing = !(this->mCameraId.data()[11] & 1)
+    (bytes.fromhex("85c0740e83ec048d83b2adfbffe949040000 c644242d02"),
+     bytes.fromhex("8b45088b40208a400b2401340188 44242d 909090909090")),
+)
+
+
+
+def read(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def write(name, data):
+    os.makedirs(os.path.dirname(OVERLAY + name), exist_ok=True)
+    with open(OVERLAY + name + ".new", "wb") as f:
+        f.write(data)
+    os.chmod(OVERLAY + name + ".new", 0o644)
+    os.replace(OVERLAY + name + ".new", OVERLAY + name)
+    print("changed", name)
+
+
+def camera():
+    data = before = read(ROOT + CAMERA)
+    for old, new in CHANGES:
+        if data.count(new) == 1 and old not in data:
+            continue
+        if data.count(old) != 1 or len(old) != len(new):
+            sys.exit("another version of the camera library, nothing is changed")
+        data = data.replace(old, new)
+    if data != before:
+        write(CAMERA, data)
+
+
+def buffers():
+    for lib in ("lib/", "lib64/"):
+        ours, now = read(OURS + lib + WRAPPER), read(ROOT + lib + WRAPPER)
+        if ORIGINAL.encode() not in now:
+            write(lib + ORIGINAL, now)
+        if now != ours:
+            write(lib + WRAPPER, ours)
+
+
+def profiles():
+    before = read(ROOT + PROFILES).decode()
+    # "low" and "high" are obligatory; the cameras give one size, and the processor encodes it by itself
+    one = "".join(f'''
+        <EncoderProfile quality="{quality}" fileFormat="mp4" duration="60">
+            <Video codec="h264" bitRate="6000000" width="1280" height="960" frameRate="30"/>
+            <Audio codec="aac" bitRate="96000" sampleRate="44100" channels="1"/>
+        </EncoderProfile>''' for quality in ("low", "high", "720p"))
+    new = "\n".join(f'''    <CamcorderProfiles cameraId="{number}">{one}
+        <ImageEncoding quality="95"/>
+        <ImageDecoding memCap="20000000"/>
+    </CamcorderProfiles>''' for number in (0, 1))
+    start, end = before.index("<CamcorderProfiles "), before.rindex("</CamcorderProfiles>") + len("</CamcorderProfiles>")
+    text = before[:start] + new.strip() + before[end:]
+    if text != before:
+        write(PROFILES, text.encode())
+
+
+camera()
+buffers()
+profiles()
+print("restart Android if something was changed")

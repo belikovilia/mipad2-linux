@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Android: устройство
+Comment=Модель и адрес, которые видят приложения Android
+Exec=latte-android-identity
+Icon=preferences-desktop-remote-desktop
+Categories=Settings;
+Keywords=android;андроид;модель;mac;устройство;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

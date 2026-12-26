@@ -1,0 +1,82 @@
+--- a/src/idle-inhibit.c
++++ b/src/idle-inhibit.c
+@@ -41,6 +41,8 @@
+   PhocIdleInhibit              *idle_inhibit;
+   PhocView                     *view;
+   guint                         cookie;
++  guint                         pending; /* Inhibit calls without an answer yet */
++  gboolean                      gone;    /* destroyed, only waits for the answers */
+ 
+   struct wlr_idle_inhibitor_v1 *wlr_inhibitor;
+ 
+@@ -48,6 +50,9 @@
+ } PhocIdleInhibitorV1;
+ 
+ 
++static void screensaver_idle_uninhibit (PhocIdleInhibit *self, PhocIdleInhibitorV1 *inhibitor);
++
++
+ static void
+ on_screensaver_inhibit_finish (GObject *source, GAsyncResult *res, gpointer user_data)
+ {
+@@ -55,15 +60,24 @@
+   g_autoptr (GVariant) ret = NULL;
+   g_autoptr (GError) err = NULL;
+ 
++  inhibitor->pending--;
++
+   ret = g_dbus_proxy_call_finish (G_DBUS_PROXY (source), res, &err);
+   if (ret == NULL) {
+     if (!g_error_matches (err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+       g_warning ("Failed to inhibit " SCREENSAVER_BUS_NAME ": %s", err->message);
+-    return;
++  } else {
++    g_variant_get (ret, "(u)", &inhibitor->cookie);
++    g_debug ("Inhibit " SCREENSAVER_BUS_NAME " (%p), cookie = %u", inhibitor, inhibitor->cookie);
+   }
+ 
+-  g_variant_get (ret, "(u)", &inhibitor->cookie);
+-  g_debug ("Inhibit " SCREENSAVER_BUS_NAME " (%p), cookie = %u", inhibitor, inhibitor->cookie);
++  if (inhibitor->gone) {
++    /* The client changed its mind before the answer came, don't keep the screen on forever */
++    if (ret)
++      screensaver_idle_uninhibit (inhibitor->idle_inhibit, inhibitor);
++    if (inhibitor->pending == 0)
++      g_free (inhibitor);
++  }
+ }
+ 
+ 
+@@ -81,6 +95,7 @@
+   if (app_id == NULL)
+     app_id = PHOC_APP_ID;
+ 
++  inhibitor->pending++;
+   g_dbus_proxy_call (self->screensaver_proxy,
+                      "Inhibit",
+                      g_variant_new ("(ss)", app_id, _("Inhibiting idle session")),
+@@ -144,7 +159,10 @@
+   self->inhibitors_v1 = g_slist_remove (self->inhibitors_v1, inhibitor);
+   wl_list_remove (&inhibitor->inhibitor_v1_destroy.link);
+ 
+-  g_free (inhibitor);
++  if (inhibitor->pending)
++    inhibitor->gone = TRUE;
++  else
++    g_free (inhibitor);
+ }
+ 
+ 
+--- a/src/view.c
++++ b/src/view.c
+@@ -1288,7 +1288,9 @@
+   PhocView *self = PHOC_VIEW_SELF (priv);
+   struct wlr_foreign_toplevel_handle_v1_fullscreen_event *event = data;
+ 
+-  phoc_view_set_fullscreen (self, event->fullscreen, PHOC_OUTPUT (event->output->data));
++  /* The output is optional in the protocol */
++  phoc_view_set_fullscreen (self, event->fullscreen,
++                            event->output ? PHOC_OUTPUT (event->output->data) : NULL);
+ }
+ 
+ static void

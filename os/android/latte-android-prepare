@@ -1,0 +1,106 @@
+#!/usr/bin/python3 -I
+"""Runs as root. Without arguments: everything Waydroid needs before its container starts.
+With --set: keeps the name and the network address that Android gives for this device, then the same."""
+import json
+import os
+import re
+import subprocess
+import sys
+
+CONFIG = "/etc/latte/android.json"
+NET = "/usr/lib/waydroid/data/scripts/waydroid-net.sh"
+LXC = "/var/lib/waydroid/lxc/waydroid/config"
+BASE = "/var/lib/waydroid/waydroid_base.prop"
+OWN = {"brand": "Xiaomi", "manufacturer": "Xiaomi", "model": "Mi Pad 2", "device": "latte", "mac": ""}
+TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,39}")
+MAC = re.compile(r"[0-9a-f][26ae](:[0-9a-f]{2}){5}")  # one that belongs to no manufacturer
+PARTS = ("", "system.", "system_ext.", "vendor.", "odm.", "product.", "vendor_dlkm.")
+NODES = "/var/lib/waydroid/lxc/waydroid/config_nodes"
+BUILD, SERIAL = "TQ3A.230901.001", "10750268"  # Android 13, what the image is made from
+MARK = "# latte: device"
+
+
+def load():
+    try:
+        with open(CONFIG) as f:
+            return check({**OWN, **json.load(f)})
+    except (OSError, ValueError):
+        return dict(OWN)
+
+
+def check(values):
+    values = {key: str(values[key]).strip() for key in OWN}
+    for key in ("brand", "manufacturer", "model", "device"):
+        if not TEXT.fullmatch(values[key]):
+            raise ValueError(key)
+    values["mac"] = values["mac"].lower()
+    if values["mac"] and not MAC.fullmatch(values["mac"]):
+        raise ValueError("mac")
+    return values
+
+
+def edit(path, change):
+    try:
+        with open(path) as f:
+            old = f.read()
+    except FileNotFoundError:
+        return
+    new = change(old)
+    if new != old:
+        with open(path + ".latte", "w") as f:
+            f.write(new)
+        os.chmod(path + ".latte", os.stat(path).st_mode & 0o777)
+        os.replace(path + ".latte", path)
+
+
+def properties(values):
+    device = values["device"].replace(" ", "_")
+    lines = [f"ro.product.{part}{key}={values[key] if key != 'device' else device}"
+             for part in PARTS for key in ("brand", "manufacturer", "model", "device")]
+    lines += [f"ro.product.{part}name={device}" for part in PARTS]
+    # Applications judge by these too, and all of them must say the same
+    release = f"{BUILD}/{SERIAL}:user/release-keys"
+    for part in PARTS:
+        # The type stays what it is: with "user" Android checks its parts and shows an error at every start
+        lines += [f"ro.{part}build.fingerprint={values['brand']}/{device}/{device}:13/{release}",
+                  f"ro.{part}build.tags=release-keys"]
+    lines += [f"ro.build.product={device}", "ro.build.characteristics=tablet", f"ro.build.flavor={device}-user",
+              f"ro.build.display.id={BUILD}", f"ro.build.version.incremental={SERIAL}",
+              f"ro.build.description={device}-user 13 {BUILD} {SERIAL} release-keys", f"ro.product.board={device}",
+              # Without this Android does not find how to record video, and the camera has only photos
+              "media.settings.xml=/vendor/etc/media_profiles_V1_0.xml"]
+    return "\n".join([MARK, *lines, MARK]) + "\n"
+
+
+def cameras(text):
+    """The virtual cameras instead of the ISP. Waydroid lists devices only when it is installed or updated."""
+    lines = [line for line in text.splitlines() if " /dev/video" not in line]
+    lines += [f"lxc.mount.entry = {node} {node[1:]} none bind,create=file,optional 0 0"
+              for node in ("/dev/video10", "/dev/video11")]
+    return "\n".join(lines) + "\n"
+
+
+def prepare():
+    values = load()
+    # The kernel has nftables but not everything for the script's iptables branch
+    edit(NET, lambda s: re.sub(r"(?m)^LXC_USE_NFT=.*", 'LXC_USE_NFT="true"', s))
+    if values["mac"]:
+        edit(LXC, lambda s: re.sub(r"(?m)^(lxc\.net\.0\.hwaddr *= *).*", lambda m: m[1] + values["mac"], s))
+    edit(BASE, lambda s: re.sub(rf"(?s){MARK}\n.*?{MARK}\n", "", s).rstrip("\n") + "\n" + properties(values))
+    edit(NODES, cameras)
+    if os.path.isdir("/sys/module/v4l2loopback") or not subprocess.run(["modprobe", "v4l2loopback"]).returncode:
+        subprocess.run(["/usr/local/bin/latte-android-camera", "--formats"], timeout=20)
+
+
+if sys.argv[1:2] == ["--set"] and len(sys.argv) == 3:
+    try:
+        wanted = check({**load(), **json.loads(sys.argv[2])})
+    except (ValueError, TypeError, AttributeError) as error:
+        sys.exit(f"wrong value: {error}")
+    os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+    with open(CONFIG, "w") as f:
+        json.dump(wanted, f, ensure_ascii=False)
+    os.chmod(CONFIG, 0o644)
+elif sys.argv[1:]:
+    sys.exit("usage: latte-android-prepare [--set JSON]")
+prepare()
