@@ -72,6 +72,7 @@ class App(Gtk.Application):
             bar.add(widget)
         page.pack_end(bar, False, False, 0)
         self.window.add(page)
+        self.window.fullscreen()  # no title bar or top panel; swipe up from the bottom edge to leave
         self.window.show_all()
         self.make_screen()
         self.watch_orientation()
@@ -191,15 +192,39 @@ class App(Gtk.Application):
 
     def on_state(self, _window, event):
         # The sensor and the ISP rest while the window is out of sight
+        now, full = event.new_window_state, Gdk.WindowState.FULLSCREEN
         if event.changed_mask & Gdk.WindowState.FOCUSED:
-            self.in_front = bool(event.new_window_state & Gdk.WindowState.FOCUSED)
-            if self.busy:  # done() looks at in_front
-                return False
-            if self.in_front:
-                GLib.idle_add(self.start)
-            else:
-                GLib.idle_add(self.stop)
+            self.show_or_rest(bool(now & Gdk.WindowState.FOCUSED))
+        elif event.changed_mask & full and not now & full and now & Gdk.WindowState.FOCUSED:
+            # Phosh takes the full screen away when another window covers this one, and may
+            # leave the focus flag as it was
+            self.show_or_rest(False)
+            GLib.timeout_add(1500, self.wait_for_frames)
         return False
+
+    def show_or_rest(self, in_front):
+        self.in_front = in_front
+        if in_front:
+            self.window.fullscreen()
+        if not self.busy:  # otherwise done() looks at in_front
+            GLib.idle_add(self.start if in_front else self.stop)
+
+    def wait_for_frames(self):
+        """A covered window is not asked for frames, so a few of them mean it is seen again."""
+        seen = [0]
+
+        def tick(_widget, _clock):
+            seen[0] += 1
+            if self.in_front:
+                return GLib.SOURCE_REMOVE
+            if seen[0] > 5:
+                self.show_or_rest(True)
+                return GLib.SOURCE_REMOVE
+            return GLib.SOURCE_CONTINUE
+
+        if self.window and not self.in_front:
+            self.window.add_tick_callback(tick)
+        return GLib.SOURCE_REMOVE
 
     def switch(self):
         if self.busy:

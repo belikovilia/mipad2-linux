@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Tablet check
+Name[ru]=Проверка планшета
+Comment=Test the screen, touch, sound, cameras, sensors and radio
+Comment[ru]=Экран, касания, звук, камеры, датчики и связь
+Exec=/usr/local/bin/latte-check
+Icon=applications-utilities
+Categories=System;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

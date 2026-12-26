@@ -1,0 +1,17 @@
+#!/bin/sh
+# Show Xfce programs and duplicates only in Xfce: a copy of the desktop file in
+# /usr/local/share wins over the packaged one. Existing copies are left alone.
+set -e
+dir=/usr/local/share/applications
+mkdir -p "$dir"
+for name in debian-xterm debian-uxterm xfce4-terminal \
+    org.xfce.mousepad org.xfce.ristretto engrampa thunar thunar-bulk-rename thunar-settings \
+    thunar-volman-settings xfce4-appfinder xfce4-screenshooter nm-connection-editor \
+    blueman-manager pavucontrol onboard onboard-settings latte-keyboard latte-rotate \
+    latte-touch xtigervncviewer gnome-language-selector; do
+    source=/usr/share/applications/$name.desktop
+    [ -e "$source" ] && [ ! -e "$dir/$name.desktop" ] || continue
+    sed '0,/^\[Desktop Entry\]/s//[Desktop Entry]\nOnlyShowIn=XFCE;/' "$source" > "$dir/$name.desktop"
+    chmod 644 "$dir/$name.desktop"
+done
+update-desktop-database "$dir"

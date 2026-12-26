@@ -1,0 +1,944 @@
+#!/usr/bin/python3
+"""Hardware check for the Mi Pad 2, like the service menu of a phone. Every test is one page."""
+import array
+import json
+import math
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, "/usr/local/lib/latte")
+SAVED = Path.home() / ".local/state/latte-check.json"
+GOOD, BAD = "good", "bad"
+
+
+def read(path):
+    try:
+        return Path(path).read_text().strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def run(*command, timeout=20):
+    try:
+        return subprocess.run(command, capture_output=True, text=True, timeout=timeout,
+                              env={**os.environ, "LC_ALL": "C"}).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def first(root, pattern, attribute, wanted):
+    for path in sorted(Path(root).glob(pattern)):
+        if read(path / attribute).startswith(wanted):
+            return path
+    return None
+
+
+# Checks that need no person: each returns (result or None, text). They run off the main loop. ------
+
+def check_wifi():
+    line = next((l for l in run("nmcli", "-t", "-f", "IN-USE,SIGNAL,RATE,FREQ,SSID", "dev", "wifi").splitlines()
+                 if l.startswith("*")), "")
+    if not line:
+        return BAD, "Нет подключения к Wi-Fi"
+    _, signal, rate, freq, name = line.split(":", 4)
+    text = f"Сеть: {name}\nСигнал: {signal} %\nСкорость связи: {rate.replace('Mbit/s', 'Мбит/с')}\n" \
+           f"Частота: {freq.replace('MHz', 'МГц')}"
+    gateway = re.search(r"default via (\S+)", run("ip", "route"))
+    if not gateway:
+        return BAD, text + "\nРоутер не найден"
+    delays = []
+    for _ in range(5):  # ping needs rights this app does not have; a refused connection is an answer too
+        start = time.monotonic()
+        try:
+            socket.create_connection((gateway[1], 80), timeout=2).close()
+        except ConnectionRefusedError:
+            pass
+        except OSError:
+            continue
+        delays.append((time.monotonic() - start) * 1000)
+        time.sleep(0.1)
+    if not delays:
+        return BAD, text + "\nРоутер не отвечает"
+    text += f"\nОтвет роутера: {sorted(delays)[len(delays) // 2]:.0f} мс, ответов {len(delays)} из 5"
+    return (GOOD if len(delays) > 2 else BAD), text
+
+
+def check_bluetooth():
+    if "Powered: yes" not in run("bluetoothctl", "show"):
+        return BAD, "Bluetooth выключен или не найден"
+    found = run("bluetoothctl", "--timeout", "8", "scan", "on", timeout=15)
+    names = dict(re.findall(r"NEW\S* Device ([0-9A-F:]{17}) (.+)", found))
+    if not names:
+        return None, "Адаптер включён, но рядом никого не видно.\nВключите видимость на телефоне и повторите."
+    shown = [n for n in names.values() if not re.fullmatch(r"[0-9A-F]{2}(-[0-9A-F]{2}){5}", n)]
+    return GOOD, f"Найдено устройств: {len(names)}\n" + "\n".join(shown[:8])
+
+
+def check_battery():
+    gauge = first("/sys/class/power_supply", "bq27520*", "type", "") or Path("/nonexistent")
+    charger = first("/sys/class/power_supply", "bq25890*", "type", "") or Path("/nonexistent")
+
+    def value(path, factor):
+        try:
+            return float(read(path)) * factor
+        except ValueError:
+            return None
+
+    percent, full, design = (value(gauge / n, f) for n, f in
+                             (("capacity", 1), ("charge_full", 1e-3), ("charge_full_design", 1e-3)))
+    volts, heat = value(gauge / "voltage_now", 1e-6), value(gauge / "temp", 0.1)
+    if percent is None or volts is None:
+        return BAD, "Контроллер батареи не отвечает"
+    lines = [f"Заряд: {percent:.0f} %", f"Напряжение: {volts:.2f} В".replace(".", ",")]
+    if heat is not None:
+        lines.append(f"Температура: {heat:.0f} °C")
+    lines.append("Кабель: " + ("подключён" if read(charger / "online") == "1" else "отключён"))
+    result = GOOD
+    if full and design:
+        lines.append(f"Полная ёмкость, оценка: {full:.0f} из {design:.0f} мА·ч ({full / design * 100:.0f} %)")
+        if full / design < 0.6:
+            result = BAD
+            lines.append("\nБатарея изношена, её пора заменить")
+    return result, "\n".join(lines)
+
+
+def check_storage():
+    folder = Path.home() / ".cache"
+    folder.mkdir(exist_ok=True)
+    path, size = folder / f"latte-check-{os.getpid()}.bin", 48
+    block = os.urandom(1 << 20)
+    try:
+        start = time.monotonic()
+        with open(path, "wb") as file:
+            for _ in range(size):
+                file.write(block)
+            file.flush()
+            os.fsync(file.fileno())
+            write = size / (time.monotonic() - start)
+            os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        start = time.monotonic()
+        with open(path, "rb") as file:
+            same = all(file.read(1 << 20) == block for _ in range(size))
+        speed = size / (time.monotonic() - start)
+        space = os.statvfs(folder)
+    except OSError as error:
+        return BAD, f"Ошибка записи: {error.strerror}"
+    finally:
+        path.unlink(missing_ok=True)
+    total = int(re.search(r"MemTotal:\s+(\d+)", read("/proc/meminfo"))[1]) / 1024
+    return (GOOD if same else BAD), (
+        f"Запись: {write:.0f} МБ/с\nЧтение: {speed:.0f} МБ/с\n"
+        f"Записанное {'совпало' if same else 'НЕ совпало'} с прочитанным\n"
+        f"Свободно: {space.f_bavail * space.f_frsize / 1e9:.1f} ГБ\n"
+        f"Оперативная память: {total:.0f} МБ").replace(".", ",")
+
+
+AUTOMATIC = {"wifi": check_wifi, "bluetooth": check_bluetooth, "battery": check_battery, "storage": check_storage}
+
+
+class Motion:
+    """The motion, light and lid sensors, read from sysfs."""
+
+    def __init__(self):
+        def device(name):
+            return first("/sys/bus/iio/devices", "iio:device*", "name", name) or Path("/nonexistent")
+        self.accel, self.gyro, self.magnet, self.light = map(device, ("accel_3d", "gyro_3d", "magn_3d", "als"))
+        self.lid = next(iter(Path("/proc/acpi/button/lid").glob("*/state")), Path("/nonexistent"))
+
+    @staticmethod
+    def axes(base, channel):
+        try:
+            scale = float(read(base / f"in_{channel}_scale"))
+            return [float(read(base / f"in_{channel}_{axis}_raw")) * scale for axis in "xyz"]
+        except ValueError:
+            return None
+
+    def sample(self):
+        try:
+            lux = float(read(self.light / "in_illuminance_raw")) * float(read(self.light / "in_illuminance_scale"))
+        except ValueError:
+            lux = None
+        return dict(accel=self.axes(self.accel, "accel"), gyro=self.axes(self.gyro, "anglvel"),
+                    magnet=self.axes(self.magnet, "magn"), lux=lux,
+                    lid=read(self.lid).split()[-1] if read(self.lid) else None)
+
+
+CSS = b"""
+window, .page { background: #101a28; color: #f4f8ff; }
+headerbar { background: #101a28; border: none; box-shadow: none; min-height: 40px; }
+headerbar .title { color: #f4f8ff; }
+button { background: #22344b; color: #f4f8ff; border: none; box-shadow: none; text-shadow: none;
+         border-radius: 12px; padding: 10px 18px; }
+button:active { background: #31496a; }
+button:disabled { color: #a0b3c9; }
+.tile { min-height: 76px; }
+.tilename { font-size: 16px; font-weight: bold; }
+.dim { color: #a0b3c9; font-size: 13px; }
+.good, button.good { color: #64e3bd; }
+.bad, button.bad { color: #ff9a8f; }
+.head { font-size: 17px; }
+.say { font-size: 17px; }
+.big { font-size: 26px; font-weight: bold; }
+.key { background: #182639; border-radius: 12px; padding: 14px; font-size: 16px; color: #a0b3c9; }
+.key.good { color: #64e3bd; font-weight: bold; }
+levelbar block.filled { background: #64e3bd; border: none; }
+levelbar block.empty { background: #182639; border: none; }
+levelbar trough { background: transparent; border: none; }
+levelbar block { min-height: 24px; }
+"""
+
+
+def main():
+    import gi
+    for name, version in (("Gdk", "3.0"), ("Gtk", "3.0"), ("Gst", "1.0")):
+        gi.require_version(name, version)
+    from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gst, Gtk
+    Gst.init(None)
+
+    def styled(widget, *names):
+        for name in names:
+            widget.get_style_context().add_class(name)
+        return widget
+
+    def text(value="", *names, **options):
+        return styled(Gtk.Label(label=value, wrap=True, justify=Gtk.Justification.CENTER, **options), *names)
+
+    def button(value, action):
+        widget = Gtk.Button(label=value)
+        widget.connect("clicked", lambda _b: action())
+        return widget
+
+    def column(*children, spacing=16):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing, margin=16, valign=Gtk.Align.CENTER)
+        for child in children:
+            box.add(child)
+        return box
+
+    def row(*children):
+        box = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
+        for child in children:
+            box.add(child)
+        return box
+
+    class Test:
+        """A page: `build` makes it, `stop` runs when it is left."""
+        name = hint = ""
+        fullscreen = False
+
+        def __init__(self, window):
+            self.window, self.alive, self.timers = window, True, []
+
+        def every(self, ms, work):
+            self.timers.append(GLib.timeout_add(ms, lambda: self.alive and work() is not False))
+
+        def later(self, work, done):
+            """`work` in a thread, then `done` with its result on this page, if it is still open."""
+            def body():
+                try:
+                    result = work()
+                except Exception as error:  # shown on the page, whatever it was
+                    result = error
+                GLib.idle_add(lambda: (done(result) if self.alive else None) and False)
+            threading.Thread(target=body, daemon=True).start()
+
+        def leave(self):
+            self.alive = False
+            self.stop()
+
+        def stop(self):
+            pass
+
+    class Automatic(Test):
+        def build(self):
+            self.info = text("Проверяю…", "say")
+            self.again = button("Повторить", self.go)
+            self.go()
+            return column(self.info, row(self.again))
+
+        def go(self):
+            self.again.set_sensitive(False)
+            self.info.set_text("Проверяю…")
+            self.later(AUTOMATIC[self.key], self.show)
+
+        def show(self, result):
+            self.again.set_sensitive(True)
+            if isinstance(result, Exception):
+                result = None, f"Проверка не выполнилась: {result}"
+            self.info.set_text(result[1])
+            if result[0]:
+                self.window.mark(self.key, result[0])
+
+    class Display(Test):
+        name, hint, fullscreen = "Экран", "Битые точки, пятна, полосы", True
+        COLOURS = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1), (0, 0, 0), (.5, .5, .5), None]
+
+        def build(self):
+            self.step = -1
+            area = Gtk.DrawingArea()
+            area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            area.connect("draw", self.draw)
+            area.connect("button-press-event", self.next)
+            return area
+
+        def next(self, area, _event):
+            self.step += 1
+            if self.step >= len(self.COLOURS):
+                self.window.ask("Все цвета ровные, без точек и полос?")
+            area.queue_draw()
+            return True
+
+        def draw(self, area, cr):
+            width, height = area.get_allocated_width(), area.get_allocated_height()
+            if self.step < 0:
+                cr.set_source_rgb(.063, .102, .157)
+                cr.paint()
+                cr.set_source_rgb(1, 1, 1)
+                cr.set_font_size(20)
+                for n, line in enumerate(("Касайтесь экрана: цвета сменятся семь раз.",
+                                          "Ищите точки и полосы другого цвета.")):
+                    size = cr.text_extents(line)
+                    cr.move_to((width - size.width) / 2, height / 2 + n * 32)
+                    cr.show_text(line)
+                return
+            colour = self.COLOURS[min(self.step, len(self.COLOURS) - 1)]
+            if colour:
+                cr.set_source_rgb(*colour)
+                cr.paint()
+            else:  # grey steps
+                for n in range(16):
+                    cr.set_source_rgb(n / 15, n / 15, n / 15)
+                    cr.rectangle(width * n / 16, 0, width / 16 + 1, height)
+                    cr.fill()
+
+    class Touch(Test):
+        name, hint, fullscreen = "Тачскрин", "Все участки и несколько пальцев", True
+
+        def build(self):
+            self.left, self.fingers, self.most, self.size = None, {}, 0, (0, 0)
+            self.begun = time.monotonic()
+            area = Gtk.DrawingArea()
+            area.add_events(Gdk.EventMask.TOUCH_MASK)
+            area.connect("touch-event", self.touch)
+            area.connect("draw", self.draw)
+            self.area = area
+            # Areas that never answer would leave no way out of a full-screen page
+            self.every(1000, self.idle)
+            return area
+
+        def idle(self):
+            if self.left and time.monotonic() - self.begun > 12:
+                self.window.ask(f"Осталось незакрашенных клеток: {len(self.left)}. "
+                                f"Пальцев сразу: {self.most}. Тачскрин в порядке?")
+                return False
+
+        def cells(self):
+            size = self.area.get_allocated_width(), self.area.get_allocated_height()
+            if size != self.size:
+                self.size = size
+                self.across, self.down = max(1, size[0] // 64), max(1, size[1] // 64)
+                self.left = {(x, y) for x in range(self.across) for y in range(self.down)}
+
+        def touch(self, _area, event):
+            self.cells()
+            self.begun = time.monotonic()
+            finger = str(event.get_event_sequence()).rsplit("(", 1)[-1]
+            if event.type in (Gdk.EventType.TOUCH_END, Gdk.EventType.TOUCH_CANCEL):
+                self.fingers.pop(finger, None)
+            else:
+                x, y = event.touch.x, event.touch.y
+                before = self.fingers.get(finger, (x, y))
+                steps = int(max(abs(x - before[0]), abs(y - before[1])) // 24) + 1
+                for n in range(1, steps + 1):  # a fast finger skips cells between events
+                    px, py = (b + (a - b) * n / steps for a, b in zip((x, y), before))
+                    self.left.discard((int(px * self.across / self.size[0]), int(py * self.down / self.size[1])))
+                self.fingers[finger] = x, y
+                self.most = max(self.most, len(self.fingers))
+            self.area.queue_draw()
+            if not self.left and not self.fingers:
+                self.window.mark("touch", GOOD)
+                self.window.ask(f"Отвечает весь экран. Пальцев сразу: {self.most}.")
+            return True
+
+        def draw(self, _area, cr):
+            self.cells()
+            w, h = self.size[0] / self.across, self.size[1] / self.down
+            cr.set_source_rgb(.063, .102, .157)
+            cr.paint()
+            for x in range(self.across):
+                for y in range(self.down):
+                    cr.set_source_rgb(*((.12, .19, .28) if (x, y) in self.left else (.25, .62, .5)))
+                    cr.rectangle(x * w + 1, y * h + 1, w - 2, h - 2)
+                    cr.fill()
+            cr.set_source_rgb(1, 1, 1)
+            for x, y in self.fingers.values():
+                cr.arc(x, y, 34, 0, 2 * math.pi)
+                cr.stroke()
+            cr.set_font_size(18)
+            for n, line in enumerate(("Закрасьте все клетки, попробуйте сразу несколько пальцев.",
+                                      f"Пальцев сейчас: {len(self.fingers)}, больше всего: {self.most}.",
+                                      "Чтобы закончить раньше, не касайтесь экрана 12 секунд.")):
+                size = cr.text_extents(line)
+                cr.move_to((self.size[0] - size.width) / 2, self.size[1] / 2 - 26 + n * 30)
+                cr.show_text(line)
+
+    class Keys(Test):
+        name, hint = "Кнопки", "Громкость, питание и кнопки под экраном"
+        KEYS = {115: "Громкость +", 114: "Громкость −", 139: "Меню", 125: "Домой", 158: "Назад", 116: "Питание"}
+
+        def build(self):
+            self.labels, self.files, self.watches = {}, [], []
+            grid = Gtk.Grid(row_spacing=12, column_spacing=12, halign=Gtk.Align.CENTER)
+            for n, (code, name) in enumerate(self.KEYS.items()):
+                self.labels[code] = text(name, "key", width_chars=16)
+                grid.attach(self.labels[code], n % 2, n // 2, 1, 1)
+            self.waiting = set(self.KEYS)
+            for path in Path("/sys/class/input").glob("event*"):
+                if read(path / "device/name") in ("gpio-keys", "Power Button", "FTSC1000:00 2808:509C Keyboard"):
+                    try:
+                        fd = os.open(f"/dev/input/{path.name}", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+                    except OSError:
+                        continue
+                    self.files.append(fd)
+                    self.watches.append(GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN, self.pressed))
+            note = "Нажмите каждую кнопку. От «Питания» погаснет экран, от «Домой» может открыться главный экран: " \
+                   "нажатия всё равно засчитаются." if self.files else "Нет доступа к кнопкам."
+            return column(text(note, "say"), grid)
+
+        def pressed(self, fd, _condition):
+            try:
+                data = os.read(fd, 24 * 64)
+            except BlockingIOError:
+                return True
+            except OSError:
+                return False
+            for _s, _us, kind, code, value in struct.iter_unpack("llHHi", data):
+                if kind == 1 and value and code in self.labels:
+                    styled(self.labels[code], "good")
+                    self.waiting.discard(code)
+            if not self.waiting:
+                self.window.mark("keys", GOOD)
+            return True
+
+        def stop(self):
+            for watch in self.watches:
+                GLib.source_remove(watch)
+            for fd in self.files:
+                os.close(fd)
+
+    class Speakers(Test):
+        name, hint = "Динамики и наушники", "Левый, правый, разъём"
+
+        def build(self):
+            self.player = None
+            self.jack = text("", "dim")
+            self.show_jack()
+            self.every(2000, self.show_jack)
+            return column(text("Звук должен идти с нужной стороны, без хрипа.\nПодключите наушники и повторите.", "say"),
+                          row(button("Левый", lambda: self.play(-1)), button("Оба", lambda: self.play(0)),
+                              button("Правый", lambda: self.play(1))),
+                          row(button("От низких до высоких", lambda: self.play(0, True))), self.jack)
+
+        def show_jack(self):
+            def state():
+                line = next((l for l in run("pactl", "list", "sinks").splitlines() if "Headphones:" in l), "")
+                return "Наушники: " + ("не определяются" if not line else
+                                       "не подключены" if "not available" in line else "подключены")
+            self.later(state, lambda r: self.jack.set_text(r if isinstance(r, str) else ""))
+
+        def play(self, side, sweep=False):
+            self.stop()
+            self.player = Gst.parse_launch(
+                f"audiotestsrc name=tone volume=0.35 freq={120 if sweep else 660} ! audio/x-raw,rate=48000,channels=1 "
+                f"! audioconvert ! audiopanorama panorama={side}.0 ! audio/x-raw,channels=2 ! pulsesink")
+            self.player.set_state(Gst.State.PLAYING)
+            player, tone, begun = self.player, self.player.get_by_name("tone"), time.monotonic()
+
+            def tick():
+                passed = time.monotonic() - begun
+                if player is not self.player:
+                    return False
+                if passed > (5 if sweep else 1.5):
+                    self.stop()
+                    return False
+                if sweep:
+                    tone.set_property("freq", 120 * 100 ** (passed / 5))
+            self.every(50, tick)
+
+        def stop(self):
+            if self.player:
+                self.player.set_state(Gst.State.NULL)
+                self.player = None
+
+    class Microphone(Test):
+        name, hint = "Микрофон", "Уровень и запись голоса"
+        RATE = 16000
+
+        def build(self):
+            self.recording, self.sound, self.player = None, [], None
+            self.level = Gtk.LevelBar(min_value=0, max_value=20, mode=Gtk.LevelBarMode.DISCRETE)
+            self.level.set_size_request(420, -1)
+            self.level.set_halign(Gtk.Align.CENTER)
+            self.note = text("Скажите что-нибудь: полоска должна двигаться.", "say")
+            self.record = button("Записать 4 секунды и прослушать", self.begin)
+            self.pipeline = Gst.parse_launch(
+                f"pulsesrc ! audioconvert ! audioresample ! audio/x-raw,format=S16LE,rate={self.RATE},channels=1 "
+                "! appsink name=out emit-signals=true sync=false max-buffers=20 drop=true")
+            self.pipeline.get_by_name("out").connect("new-sample", self.heard)
+            self.pipeline.set_state(Gst.State.PLAYING)
+            return column(self.note, self.level, row(self.record))
+
+        def heard(self, sink):
+            buffer = sink.emit("pull-sample").get_buffer()
+            data = buffer.extract_dup(0, buffer.get_size())
+            if self.recording is not None:
+                self.recording.append(data)
+            samples = array.array("h", data[:len(data) // 2 * 2])
+            peak = max(max(samples, default=0), -min(samples, default=0))
+            loud = max(0, 20 + 20 * math.log10(peak / 32768) / 3) if peak else 0  # 3 dB a block
+            GLib.idle_add(lambda: self.alive and self.level.set_value(loud) and False)
+            return Gst.FlowReturn.OK
+
+        def begin(self):
+            self.recording = []
+            self.record.set_sensitive(False)
+            self.note.set_text("Говорите…")
+            GLib.timeout_add(4000, self.replay)
+
+        def replay(self):
+            sound, self.recording = b"".join(self.recording or []), None
+            if not self.alive:
+                return False
+            self.note.set_text("Слушайте…" if sound else "Микрофон ничего не записал")
+            self.player = Gst.parse_launch(
+                f"appsrc name=in format=time caps=audio/x-raw,format=S16LE,rate={self.RATE},channels=1,layout=interleaved "
+                "! audioconvert ! audioresample ! pulsesink")
+            source = self.player.get_by_name("in")
+            self.player.set_state(Gst.State.PLAYING)
+            data = Gst.Buffer.new_wrapped(sound)
+            data.pts, data.duration = 0, len(sound) // 2 * Gst.SECOND // self.RATE
+            source.emit("push-buffer", data)
+            source.emit("end-of-stream")
+            GLib.timeout_add(len(sound) * 1000 // 2 // self.RATE + 700, self.finished)
+            return False
+
+        def finished(self):
+            if self.alive:
+                self.record.set_sensitive(True)
+                self.note.set_text("Себя было слышно чисто?")
+            return False
+
+        def stop(self):
+            self.pipeline.set_state(Gst.State.NULL)
+            if self.player:
+                self.player.set_state(Gst.State.NULL)
+
+    class Cameras(Test):
+        name, hint = "Камеры", "Задняя и передняя"
+
+        def build(self):
+            self.camera, self.pixels, self.sensor, self.frames, self.begun = None, None, None, 0, 0
+            self.view = Gtk.DrawingArea(hexpand=True, vexpand=True)
+            self.view.connect("draw", self.draw)
+            self.note = text("", "dim")
+            self.choices = row(button("Задняя", lambda: self.show("t4ka3")), button("Передняя", lambda: self.show("ov5693")))
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=8)
+            for child, grow in ((self.view, True), (self.note, False), (self.choices, False)):
+                box.pack_start(child, grow, grow, 0)
+            self.show("t4ka3")
+            return box
+
+        def show(self, sensor):
+            self.choices.set_sensitive(False)
+            self.note.set_text("Включаю камеру…")
+            old, self.camera, self.pixels = self.camera, None, None
+
+            def work():
+                if old:
+                    old.stop()
+                    time.sleep(1)  # a sensor that has just been switched off may refuse to start
+                import latte_camera
+                if sensor not in latte_camera.subdevices():
+                    raise RuntimeError("датчик не найден")
+                camera = latte_camera.Camera(
+                    sensor, "videorate drop-only=true ! video/x-raw,framerate=10/1 ! videoscale "
+                    "method=nearest-neighbour ! video/x-raw,width=640,height=480 ! videoconvert "
+                    "! video/x-raw,format=RGB ! appsink name=view emit-signals=true max-buffers=1 drop=true sync=false")
+                camera.pipeline.get_by_name("view").connect("new-sample", self.arrived, camera)
+                camera.start()
+                return camera
+
+            def body():
+                try:
+                    camera, problem = work(), None
+                except Exception as error:
+                    camera, problem = None, error
+                GLib.idle_add(opened, camera, problem)
+
+            def opened(camera, problem):
+                if not self.alive:  # the page was left while the camera was starting
+                    if camera:
+                        camera.stop()
+                    return False
+                self.choices.set_sensitive(True)
+                self.camera, self.sensor, self.frames, self.begun = camera, sensor, 0, time.monotonic()
+                if problem:
+                    busy = getattr(problem, "errno", None) == 16
+                    self.note.set_text("Камера занята: закройте приложение «Камера»" if busy
+                                       else f"Камера не включилась: {problem}")
+                return False
+
+            threading.Thread(target=body, daemon=True).start()
+            self.timers or self.every(1000, self.watch)
+
+        def watch(self):
+            if self.camera and time.monotonic() - self.begun > 1:
+                self.note.set_text(f"Камера {'задняя' if self.sensor == 't4ka3' else 'передняя'}: "
+                                   + (f"кадров показано {self.frames}" if self.frames else "кадров нет"))
+
+        def arrived(self, sink, camera):
+            buffer = sink.emit("pull-sample").get_buffer()
+            data = GLib.Bytes.new(buffer.extract_dup(0, buffer.get_size()))
+            GLib.idle_add(self.put, data, camera)
+            return Gst.FlowReturn.OK
+
+        def put(self, data, camera):
+            if self.alive and camera is self.camera:
+                self.pixels = GdkPixbuf.Pixbuf.new_from_bytes(data, GdkPixbuf.Colorspace.RGB, False, 8, 640, 480, 1920)
+                self.frames += 1
+                self.view.queue_draw()
+            return False
+
+        def draw(self, area, cr):
+            if self.pixels:
+                width, height = area.get_allocated_width(), area.get_allocated_height()
+                scale = min(width / 640, height / 480)
+                cr.translate((width - 640 * scale) / 2, (height - 480 * scale) / 2)
+                cr.scale(scale, scale)
+                Gdk.cairo_set_source_pixbuf(cr, self.pixels, 0, 0)
+                cr.paint()
+
+        def stop(self):
+            if self.camera:
+                threading.Thread(target=self.camera.stop).start()  # not a daemon: the sensor must be switched off
+
+    class Sensors(Test):
+        name, hint = "Датчики", "Наклон, вращение, компас, свет, крышка"
+
+        def build(self):
+            self.motion, self.seen, self.tilt = Motion(), {}, (0, 0)
+            self.view = Gtk.DrawingArea()
+            self.view.set_size_request(220, 220)
+            self.view.connect("draw", self.draw)
+            self.lines = {}
+            box = column(text("Наклоните и поверните планшет, прикройте датчик света, поднесите магнит к краю.", "say"),
+                         self.view, spacing=10)
+            for key, name in (("accel", "Наклон"), ("gyro", "Вращение"), ("magnet", "Компас"),
+                              ("lux", "Свет"), ("lid", "Крышка")):
+                self.lines[key] = name, text(name, "say")
+                box.add(self.lines[key][1])
+            self.poll()
+            return box
+
+        def poll(self):
+            self.later(self.motion.sample, self.show)
+
+        def show(self, sample):
+            if isinstance(sample, Exception):
+                sample = {}
+            enough = dict(accel=4, gyro=.5, magnet=.1, lux=0, lid=0)
+            for key, (name, label) in self.lines.items():
+                value = sample.get(key)
+                if value is None:
+                    label.set_text(f"{name}: нет данных")
+                    continue
+                values = value if isinstance(value, list) else [value]
+                low, high = self.seen.setdefault(key, (values, values))
+                if key == "lid":
+                    moved = value != low[0]
+                    shown = {"open": "открыта", "closed": "закрыта"}.get(value, value)
+                else:
+                    low, high = [min(p) for p in zip(low, values)], [max(p) for p in zip(high, values)]
+                    self.seen[key] = low, high
+                    moved = max(h - l for l, h in zip(low, high)) > (max(20, low[0]) if key == "lux" else enough[key])
+                    factor, unit, digits = dict(accel=(1, "м/с²", 1), gyro=(57.3, "°/с", 0), magnet=(100, "мкТл", 0),
+                                                lux=(1, "лк", 0))[key]
+                    shown = "  ".join(f"{round(v * factor, digits) + 0:.{digits}f}" for v in values).replace(".", ",").replace("-", "−") + " " + unit
+                done = moved or label.get_style_context().has_class("good")
+                label.set_text(f"{'✓ ' if done else ''}{name}: {shown}")
+                if moved:
+                    styled(label, "good")
+            if sample.get("accel"):
+                self.tilt = sample["accel"][:2]
+                self.view.queue_draw()
+            if all(self.lines[k][1].get_style_context().has_class("good") for k in ("accel", "gyro", "magnet", "lux")):
+                self.window.mark("sensors", GOOD)
+            GLib.timeout_add(250, lambda: self.alive and self.poll() or False)
+
+        def draw(self, area, cr):
+            size = min(area.get_allocated_width(), area.get_allocated_height())
+            cr.translate(area.get_allocated_width() / 2, area.get_allocated_height() / 2)
+            cr.set_source_rgb(.13, .2, .3)
+            cr.arc(0, 0, size / 2 - 2, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgb(.39, .89, .74)
+            reach = (size / 2 - 24) / 9.8
+            x, y = (max(-9.8, min(9.8, v)) * reach for v in self.tilt)
+            cr.arc(x, -y, 18, 0, 2 * math.pi)
+            cr.fill()
+
+    class Lights(Test):
+        name, hint = "Подсветка и индикатор", "Яркость экрана, кнопки, лампочка"
+        LIGHTS = {"Экран": ("backlight", "lcd-backlight"), "Кнопки": ("leds", "mipad2:white:touch-buttons-backlight"),
+                  "Индикатор": ("leds", "mipad2:rgb:indicator")}
+
+        def build(self):
+            self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+            self.note = text("Каждая кнопка мигает своей подсветкой три раза.", "say")
+            self.found, self.changed = {}, {}
+            buttons = []
+            for name, (kind, device) in self.LIGHTS.items():
+                base = Path("/sys/class") / kind / device
+                if read(base / "max_brightness"):
+                    self.found[name] = kind, device, int(read(base / "brightness") or 0), int(read(base / "max_brightness"))
+                    buttons.append(button(name, lambda name=name: self.blink(name)))
+            return column(self.note, row(*buttons))
+
+        def put(self, name, value):
+            kind, device, *_ = self.found[name]
+            # systemd-logind lets the person at the screen change brightness, without root
+            self.bus.call_sync("org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
+                               "org.freedesktop.login1.Session", "SetBrightness",
+                               GLib.Variant("(ssu)", (kind, device, value)), None, 0, 2000, None)
+
+        def blink(self, name):
+            if name in self.changed:
+                return
+            *_, before, top = self.found[name]
+            self.changed[name] = before
+            steps = [top, top // 12 if name == "Экран" else 0] * 3
+
+            def step():
+                try:
+                    if steps:
+                        self.put(name, steps.pop(0))
+                        return True
+                    self.put(name, self.changed.pop(name))
+                except GLib.Error as error:
+                    self.changed.pop(name, None)
+                    self.note.set_text(f"Не удалось изменить яркость: {error.message}")
+                return False
+            step()
+            self.every(500, step)
+
+        def stop(self):
+            for name, value in self.changed.items():
+                try:
+                    self.put(name, value)
+                except GLib.Error:
+                    pass
+
+    class Usb(Test):
+        name, hint = "USB", "Флешка, мышь или клавиатура"
+
+        def build(self):
+            self.before = self.devices()
+            self.list = text("", "say")
+            self.every(1000, self.look)
+            self.look()
+            return column(text("Подключите устройство через переходник USB-C. Планшет в это время работает от батареи, "
+                               "с изношенной батареей он может выключиться.", "say"), self.list)
+
+        @staticmethod
+        def devices():
+            return {p.name: f"{read(p / 'manufacturer')} {read(p / 'product')}".strip() or read(p / "idVendor")
+                    for p in Path("/sys/bus/usb/devices").glob("[0-9]*") if ":" not in p.name}
+
+        def look(self):
+            now = self.devices()
+            self.list.set_text("Сейчас подключено: " + (", ".join(now.values()) or "ничего"))
+            if set(now) - set(self.before):
+                self.window.mark("usb", GOOD)
+
+    def automatic(key, name, hint):
+        return type("Automatic_" + key, (Automatic,), dict(key=key, name=name, hint=hint))
+
+    TESTS = {"display": Display, "touch": Touch, "keys": Keys, "speakers": Speakers, "microphone": Microphone,
+             "cameras": Cameras, "sensors": Sensors, "lights": Lights,
+             "wifi": automatic("wifi", "Wi-Fi", "Сигнал и связь с роутером"),
+             "bluetooth": automatic("bluetooth", "Bluetooth", "Поиск устройств рядом"),
+             "battery": automatic("battery", "Батарея", "Заряд и износ"),
+             "storage": automatic("storage", "Память", "Скорость и целостность записи"), "usb": Usb}
+
+    class Window(Gtk.ApplicationWindow):
+        def __init__(self, app):
+            super().__init__(application=app, title="Проверка планшета", default_width=768, default_height=960)
+            self.bar = Gtk.HeaderBar(title="Проверка планшета", show_close_button=True)
+            self.back = button("Назад", self.home)
+            self.bar.pack_start(self.back)
+            self.set_titlebar(self.bar)
+            try:
+                self.results = {k: v for k, v in json.loads(SAVED.read_text()).items() if k in TESTS}
+            except (OSError, ValueError, AttributeError):
+                self.results = {}
+            self.test, self.key, self.running = None, None, False
+            self.holder = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), "page")
+            self.add(self.holder)
+            self.connect("destroy", lambda _w: self.test and self.test.leave())
+            self.home()
+            self.show_all()
+            self.back.hide()
+
+        def fill(self, *children):
+            for child in self.holder.get_children():
+                child.destroy()
+            for child, grow in children:
+                self.holder.pack_start(child, grow, grow, 0)
+            self.holder.show_all()
+
+        def end_test(self):
+            test, self.test = self.test, None
+            if test:
+                test.leave()
+            self.unfullscreen()
+
+        def home(self):
+            self.end_test()
+            self.key = None
+            self.back.hide()
+            self.bar.set_title("Проверка планшета")
+            grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, min_children_per_line=2, max_children_per_line=3,
+                               homogeneous=True, row_spacing=8, column_spacing=8, valign=Gtk.Align.START)
+            self.states = {}
+            for key, test in TESTS.items():
+                inside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+                self.states[key] = text("", "dim")
+                for label in (text(test.name, "tilename"), text(test.hint, "dim"), self.states[key]):
+                    inside.add(label)
+                tile = styled(Gtk.Button(), "tile")
+                tile.add(inside)
+                tile.connect("clicked", lambda _b, key=key: self.open(key))
+                grid.add(tile)
+            self.summary = text("", "head")
+            self.auto = button("Проверить без меня", self.run_automatic)
+            self.auto.set_sensitive(not self.running)
+            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=12)
+            for child in (self.summary, row(self.auto, button("Сбросить", self.reset)), grid):
+                page.add(child)
+            scroll.add(page)
+            self.fill((scroll, True))
+            self.refresh()
+
+        def refresh(self):
+            if self.key:
+                return
+            for key, label in self.states.items():
+                result, style = self.results.get(key), label.get_style_context()
+                label.set_text({GOOD: "✓ Работает", BAD: "✗ Не работает"}.get(result, "Не проверено"))
+                for name in (GOOD, BAD):
+                    style.add_class(name) if name == result else style.remove_class(name)
+            values = list(self.results.values())
+            self.summary.set_text(f"Проверено {len(values)} из {len(TESTS)}, не работает: {values.count(BAD)}")
+
+        def open(self, key):
+            self.key = key
+            self.test = TESTS[key](self)
+            self.bar.set_title(self.test.name)
+            self.back.show()
+            page = self.test.build()
+            if self.test.fullscreen:
+                self.fullscreen()
+                self.fill((page, True))
+            else:
+                scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+                scroll.add(page)
+                self.fill((scroll, True), (self.verdict(), False))
+
+        def verdict(self):
+            box = row(styled(button("Не работает", lambda: self.judge(BAD)), "bad"),
+                      styled(button("Работает", lambda: self.judge(GOOD)), "good"))
+            box.set_margin_top(8)
+            box.set_margin_bottom(16)
+            return box
+
+        def ask(self, question):
+            """The end of a full-screen test."""
+            self.end_test()
+            self.fill((column(text(question, "say")), True), (self.verdict(), False))
+
+        def judge(self, result):
+            self.mark(self.key, result)
+            self.home()
+
+        def mark(self, key, result):
+            self.results[key] = result
+            self.save()
+            self.refresh()
+
+        def reset(self):
+            self.results = {}
+            self.save()
+            self.refresh()
+
+        def save(self):
+            try:
+                SAVED.parent.mkdir(parents=True, exist_ok=True)
+                SAVED.write_text(json.dumps(self.results))
+            except OSError as error:
+                print("results are not saved:", error)
+
+        def run_automatic(self):
+            self.running = True
+            self.auto.set_sensitive(False)
+
+            def work():
+                for key, check in AUTOMATIC.items():
+                    GLib.idle_add(lambda key=key: None if self.key else self.states[key].set_text("Проверяю…"))
+                    try:
+                        result = check()[0]
+                    except Exception as error:
+                        print(key, error)
+                        result = None
+                    GLib.idle_add(lambda key=key, result=result: self.mark(key, result) if result else self.refresh())
+                GLib.idle_add(finished)
+
+            def finished():
+                self.running = False
+                if not self.key:
+                    self.auto.set_sensitive(True)
+                return False
+
+            threading.Thread(target=work, daemon=True).start()
+
+    def activate(app):
+        window = app.get_active_window()
+        if window is None:
+            provider = Gtk.CssProvider()
+            provider.load_from_data(CSS)
+            Gtk.StyleContext.add_provider_for_screen(
+                Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            window = Window(app)
+            for key in filter(None, os.environ.get("LATTE_CHECK_OPEN", "").split()):
+                window.open(key)
+        window.present()
+
+    GLib.set_prgname("cc.latte.Check")
+    GLib.set_application_name("Проверка планшета")
+    app = Gtk.Application(application_id="cc.latte.Check", flags=Gio.ApplicationFlags.FLAGS_NONE)
+    app.connect("activate", activate)
+    return app.run(None)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--auto"]:
+        for key, check in AUTOMATIC.items():
+            print(f"== {key}:", *check())
+    else:
+        sys.exit(main())
