@@ -1,0 +1,107 @@
+#!/usr/bin/python3
+"""YouTube отдельным приложением: мобильная страница на весь экран, свои куки, без браузера вокруг."""
+import os
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import gi
+
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk", "4.0")
+gi.require_version("WebKit", "6.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, WebKit
+
+ID = "cc.latte.YouTube"
+# YouTube's own switch: remember the mobile page. The full one starves the video of CPU time.
+HOME = "https://m.youtube.com/?persist_app=1&app=m"
+AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+         "Version/60.5 Safari/605.1.15")
+# The Google hosts are here for signing in.
+INSIDE = ("youtube.com", "youtu.be", "accounts.google.com", "consent.google.com", "accounts.youtube.com")
+
+
+def inside(uri):
+    u = urlsplit(uri)
+    host = u.hostname or ""
+    return u.scheme == "about" or u.scheme == "https" and any(host == h or host.endswith("." + h) for h in INSIDE)
+
+
+def policy(view, decision, kind):
+    new = kind == WebKit.PolicyDecisionType.NEW_WINDOW_ACTION
+    if not new and kind != WebKit.PolicyDecisionType.NAVIGATION_ACTION:
+        return False
+    action = decision.get_navigation_action()
+    uri = action.get_request().get_uri()
+    if inside(uri):
+        if not new:
+            return False
+        view.load_uri(uri)
+    elif new or action.is_user_gesture():
+        if urlsplit(uri).scheme in ("http", "https"):
+            Gio.AppInfo.launch_default_for_uri(uri, None)  # a link from a description: to the browser
+    else:
+        return False  # frames and redirects of the page itself
+    decision.ignore()
+    return True
+
+
+def make_view():
+    data, cache = Path(GLib.get_user_data_dir()) / "latte-youtube", Path(GLib.get_user_cache_dir()) / "latte-youtube"
+    data.mkdir(mode=0o700, parents=True, exist_ok=True)
+    session = WebKit.NetworkSession.new(str(data), str(cache))
+    session.get_cookie_manager().set_persistent_storage(str(data / "cookies.sqlite"),
+                                                        WebKit.CookiePersistentStorage.SQLITE)
+    # A tapped video starts at once; by the time the page has loaded, the tap no longer counts.
+    view = WebKit.WebView(network_session=session,
+                          website_policies=WebKit.WebsitePolicies(autoplay=WebKit.AutoplayPolicy.ALLOW))
+    s = view.get_settings()
+    s.set_user_agent(AGENT)
+    s.set_hardware_acceleration_policy(WebKit.HardwareAccelerationPolicy.ALWAYS)
+    s.set_enable_back_forward_navigation_gestures(True)  # swipe sideways: back and forward
+    view.connect("decide-policy", policy)
+    view.connect("web-process-terminated", lambda v, _r: v.reload())
+    return view
+
+
+def key(_c, val, _code, state, view):
+    if val == Gdk.KEY_Back or val == Gdk.KEY_Left and state & Gdk.ModifierType.ALT_MASK:
+        view.go_back()
+        return True
+    if val == Gdk.KEY_F5:
+        view.reload()
+        return True
+    return False
+
+
+def show(app, uri=None):
+    w = app.get_active_window()
+    if not w:
+        view = make_view()
+        w = Gtk.ApplicationWindow(application=app, title="YouTube", decorated=False, child=view)
+        w.view = view
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", key, view)
+        w.add_controller(keys)
+        # Phosh, or a video that leaves full screen, takes it away; no title bar here, so ask again.
+        w.connect("notify::is-active", lambda *_: w.is_active() and w.fullscreen())
+        view.connect("leave-fullscreen", lambda *_: GLib.idle_add(w.fullscreen) and False)
+        w.fullscreen()
+        view.load_uri(uri or HOME)
+    elif uri:
+        w.view.load_uri(uri)
+    w.present()
+
+
+def opened(app, files, _n, _hint):
+    uri = files[0].get_uri()
+    show(app, uri if inside(uri) else None)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    GLib.set_prgname(ID)
+    app = Gtk.Application(application_id=ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
+    app.connect("activate", show)
+    app.connect("open", opened)
+    sys.exit(app.run(sys.argv))
