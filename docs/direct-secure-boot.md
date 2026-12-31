@@ -14,6 +14,20 @@
 
 Перед изменениями сохраните копии ESP и переменных `db`/`KEK`.
 
+### Новый ключ, если прежнего нет
+Нужны `openssl` и `efitools`. Подпись даёт публичный тестовый ключ `KEK` из [projectceladon](https://github.com/projectceladon/device-intel-build/tree/master/testkeys): `KEK.pk8` и сертификат к нему. Сначала сверьте, что его модуль совпадает с сертификатом в `KEK` вашего планшета.
+```bash
+openssl req -new -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=MiPad2 local Linux/" -keyout sign.key -out sign.pem
+openssl pkcs8 -inform DER -nocrypt -in KEK.pk8 -out KEK.key
+GUID=77fa9abd-0359-4d32-bd60-28f4e78f784b    # тип владельца записи
+cert-to-efi-sig-list -g $GUID sign.pem sign.esl
+sign-efi-sig-list -a -g $GUID -k KEK.key -c KEK.x509.pem db sign.esl sign-db-append.auth
+# на планшете, после копии прежнего db
+sudo chattr -i /sys/firmware/efi/efivars/db-d719b2cb-3d3a-4596-a3bc-dad00e67656f
+sudo efi-updatevar -a -f sign-db-append.auth db
+```
+`-a` дописывает запись, без него `db` будет заменён. Прежние сертификаты остаются, и старый образ продолжит загружаться. Дозапись этим способом проверена в QEMU с ключами планшета. Держите `sign.key` в двух местах.
+
 **Не выполняйте `fastboot oem verified` и не блокируйте загрузчик:** это может стереть `userdata`, где лежит Linux.
 
 ## Не вшивайте DSDT override

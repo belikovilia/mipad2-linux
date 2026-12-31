@@ -1,6 +1,8 @@
-# Xiaomi Mi Pad 2 (`latte`) — Linux 7.2 + Ubuntu/Xubuntu Desktop
+# Xiaomi Mi Pad 2 (`latte`) — Linux 7.2 + Ubuntu 24.04
 
-Репозиторий для превращения **Xiaomi Mi Pad 2 (Intel Atom x5-Z8500, Cherry Trail)** в полноценный планшет/киоск под управлением **Ubuntu 24.04 (Xfce X11)** на базе ядра **Linux 7.2.0** от сообщества [`xiaomi-latte-dev`](https://github.com/xiaomi-latte-dev).
+Репозиторий для превращения **Xiaomi Mi Pad 2 (Intel Atom x5-Z8500, Cherry Trail)** в полноценный планшет под управлением **Ubuntu 24.04** с сенсорной оболочкой **Phosh** (Wayland) на базе ядра **Linux 7.2.0** от сообщества [`xiaomi-latte-dev`](https://github.com/xiaomi-latte-dev). Xfce остаётся запасным вариантом.
+
+**Состояние проекта:** [что работает, что нет и что дальше](docs/STATE.md). Для ИИ-агентов и всех, кто продолжает работу: [AGENTS.md](AGENTS.md).
 
 ## Что внутри
 - **[Прямая загрузка с Secure Boot, без «error 03»](docs/direct-secure-boot.md)** — подписанный образ 7.2, патч профиля ACPI, что работает и источники.
@@ -18,6 +20,7 @@
 - [Код блокировки](os/lock-pin/README.md) — отдельный цифровой код для экрана блокировки Phosh.
 - [Быстрый поворот экрана](os/iio/README.md) — датчик положения опрашивается чаще.
 - [Браузер](os/browser/README.md) — блокировка рекламных скриптов и верное определение устройства.
+- [YouTube](os/youtube/README.md) — отдельное полноэкранное приложение.
 - [Скриншоты](os/shots/README.md) — кнопками или тремя пальцами, с уведомлением и настройками.
 - [Приложения Android](os/android/README.md) — Waydroid без Google, запускается по требованию.
 - [Крышка чехла](os/screen/latte-screen) — магнитный датчик гасит и включает экран.
