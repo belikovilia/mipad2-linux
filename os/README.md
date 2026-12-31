@@ -1,6 +1,6 @@
-# Настройка ОС (Ubuntu / Xubuntu 24.04 X11)
+# Настройка ОС (Ubuntu / Xubuntu 24.04)
 
-По опыту сообщества 4PDA и `xiaomi-latte-dev`, на Xiaomi Mi Pad 2 стабильно работают **X11-окружения** (Xfce4, MATE), тогда как Wayland-сессии (GNOME/Plasma) подвержены сбоям. Phosh на `7.2.0-latte1` запускается: [`phosh/`](phosh/README.md).
+Основная оболочка — Phosh на Wayland: [`phosh/`](phosh/README.md). Скрипт `setup-tablet-os.sh` ниже готовит только запасной вариант, Xfce на X11. Всё остальное ставится по README в своей папке.
 
 ## Что настраивает `setup-tablet-os.sh`
 1. **Полноценные десктоп-утилиты под 2 ГБ ОЗУ:**
